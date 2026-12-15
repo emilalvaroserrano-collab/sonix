@@ -147,6 +147,8 @@ export function createOpenAICompatProvider({
         if (tc.id) acc.id = tc.id;
         if (tc.function?.name) acc.function.name = tc.function.name;
         if (tc.function?.arguments) acc.function.arguments += tc.function.arguments;
+        // Provider metadata such as Gemini's extra_content.google.thought_signature must be echoed back.
+        for (const [k, v] of Object.entries(tc)) if (!['index', 'id', 'type', 'function'].includes(k)) acc[k] = v;
       });
     };
     for (;;) {
@@ -214,7 +216,12 @@ export function createOpenAICompatProvider({
     const toolCalls = message.tool_calls ?? [];
     const calls = toCalls(toolCalls);
     const assistant = { role: 'assistant', content: message.content ?? null };
-    if (toolCalls.length) assistant.tool_calls = toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.function?.name, arguments: tc.function?.arguments ?? '' } }));
+    // Unknown fields (e.g. Gemini's extra_content thought signature) are kept verbatim; index is a stream detail.
+    if (toolCalls.length) {
+      assistant.tool_calls = toolCalls.map(({ index: _index, ...tc }) => ({
+        ...tc, id: tc.id, type: 'function', function: { name: tc.function?.name, arguments: tc.function?.arguments ?? '' },
+      }));
+    }
     messages.push(assistant);
     lastCalls = calls;
 

@@ -379,3 +379,24 @@ test('in the loop, invalid JSON arguments come back to the model as an error and
   const tool = fake.requests[1].body.messages.find((m) => m.role === 'tool');
   assert.match(tool.content, /^Error: invalid JSON arguments/);
 });
+
+test('extra tool-call fields (Gemini thought signatures) go back unchanged, streamed or not', async () => {
+  const extra = { google: { thought_signature: 'sig-abc' } };
+  for (const stream of [false, true]) {
+    const p = await setup({ stream });
+    const tc = { ...computer('c1', 'screenshot'), extra_content: extra };
+    if (stream) {
+      const { index: _i, ...rest } = { index: 0, ...tc };
+      fake.reply({ sse: [chunk({ tool_calls: [{ index: 0, ...rest }] }), chunk({}, 'tool_calls')] });
+    } else {
+      fake.reply({ json: completion({ tool_calls: [tc], finish_reason: 'tool_calls' }) });
+    }
+    fake.reply({ json: completion({ content: 'Done.' }) });
+    await p.start('x', shot);
+    await p.step([{ id: 'c1', png: PNG }]);
+    const assistant = fake.requests[1].body.messages.find((m) => m.role === 'assistant');
+    assert.deepEqual(assistant.tool_calls[0].extra_content, extra, `stream=${stream}`);
+    assert.equal(assistant.tool_calls[0].index, undefined);
+    await fake.close(); fake = undefined;
+  }
+});
