@@ -12,6 +12,11 @@ const KEYS = {
   delete: 'Delete', del: 'Delete', up: 'Up', down: 'Down', left: 'Left', right: 'Right', space: 'space',
   'page up': 'Page_Up', pageup: 'Page_Up', 'page down': 'Page_Down', pagedown: 'Page_Down', home: 'Home', end: 'End',
 };
+/** Whole-instruction shortcuts: the verb alone is the command. */
+const SHORTCUTS = {
+  save: 'ctrl+s', copy: 'ctrl+c', paste: 'ctrl+v', undo: 'ctrl+z', redo: 'ctrl+shift+z',
+  'select all': 'ctrl+a', find: 'ctrl+f', 'new tab': 'ctrl+t', 'close tab': 'ctrl+w',
+};
 const COMBO = /^(ctrl|control|alt|shift|super|cmd)(\+[a-z0-9]+)+$/i;
 const UI_NOUNS = /\s+(button|link|tab|icon|field|box|menu|item|option|checkbox|text|label)$/;
 
@@ -31,6 +36,8 @@ const cleanTarget = (t) => t.trim().replace(/^(on|the)\s+/i, '').replace(/^the\s
 export function parseCommand(input) {
   const text = String(input ?? '').trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
   if (!text) return null;
+  const shortcut = SHORTCUTS[text.toLowerCase()];
+  if (shortcut) return { verb: 'press', key: shortcut };
   let m;
   if ((m = /^type\s+(["'])(.+?)\1(?:\s+(?:into|in)\s+(.+))?$/i.exec(text))) {
     return m[3] ? { verb: 'type', text: m[2], target: cleanTarget(m[3]) } : { verb: 'type', text: m[2] };
@@ -104,6 +111,15 @@ export async function runFastPath({ instruction, executor, perception, emit, sig
     return { handled: false, reason: resolved.fallback };
   }
 
+  // Predictive verification: text typed into a target must show up in the verify screenshot.
+  let verifyScene = null;
+  const typedVisible = () => {
+    if (!(cmd.verb === 'type' && cmd.target) || !verifyScene) return true;
+    const norm = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+    const seen = norm(verifyScene.elements.map((e) => e.label).join(' '));
+    return seen.includes(norm(cmd.text));
+  };
+
   // One step of resolved calls; the run is done only if every call succeeded.
   const provider = {
     async start() {
@@ -112,6 +128,7 @@ export async function runFastPath({ instruction, executor, perception, emit, sig
     async step(results) {
       const bad = results.find((r) => r.isError);
       if (bad) throw new Error(`Instant command did not complete: ${bad.text}`);
+      if (!typedVisible()) throw new Error(`Instant command did not complete: typed text not visible (${JSON.stringify(cmd.text)})`);
       return { calls: [], text: 'Done locally, no model call needed.', done: true };
     },
   };
@@ -119,8 +136,9 @@ export async function runFastPath({ instruction, executor, perception, emit, sig
     instruction, provider, executor, signal, requestApproval,
     emit: (e) => emit(e.type === 'run_start' ? { ...e, mode: 'fast' } : e),
     maxSteps: 1,
-    annotateShot: async (png) => {
-      const s = png === shot?.png ? scene : await perception.analyze(png, 'agent');
+    annotateShot: async (png, { forModel = false } = {}) => {
+      const s = forModel && png === shot?.png ? scene : await perception.analyze(png, 'agent');
+      if (!forModel) verifyScene = s;
       return s ? { elements: s.elements, note: formatScene(s) } : null;
     },
   });

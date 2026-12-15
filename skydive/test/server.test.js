@@ -1,6 +1,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { createService } from '../src/server.js';
 import { createScriptedProvider } from '../src/providers/scripted.js';
 import { createRecordingExecutor } from '../src/executors/recording.js';
@@ -180,4 +181,140 @@ test('POST /stop ends the active run as stopped', async () => {
 test('the server listens on 127.0.0.1 only', async () => {
   await start([]);
   assert.equal(svc.address().address, '127.0.0.1');
+});
+
+// --- engines, swarm, steer, streaming, backpressure ---
+
+class EngineError extends Error { constructor(m) { super(m); this.name = 'EngineError'; } }
+
+test('POST /run passes the chosen engine to makeProvider; an engine without credentials is 400', async () => {
+  const seen = [];
+  const base = await start([], {
+    resolveEngine: (text) => {
+      if (text === 'grok') throw new EngineError('provider "grok" has no credentials: set XAI_API_KEY');
+      return { provider: text ?? 'claude', model: 'm' };
+    },
+    makeProvider: ({ engine } = {}) => { seen.push(engine); return createScriptedProvider([step([], 'ok', true)]); },
+  });
+  const bad = await post(`${base}/run`, { instruction: 'x', engine: 'grok' });
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /XAI_API_KEY/);
+  const events = collect(base, (e) => e.type === 'done');
+  const ok = await post(`${base}/run`, { instruction: 'x', engine: 'openai' });
+  assert.equal(ok.status, 202);
+  await events;
+  assert.deepEqual(seen, [{ provider: 'openai', model: 'm' }]);
+});
+
+test('mode swarm runs the swarm callback; unknown modes and a missing swarm are 400', async () => {
+  let ctxSeen;
+  const base = await start([], {
+    resolveEngine: () => ({ provider: 'claude', model: 'm' }),
+    runSwarm: async (ctx) => { ctxSeen = ctx; ctx.emit({ type: 'swarm_report', text: 'done' }); },
+  });
+  assert.equal((await post(`${base}/run`, { instruction: 'x', mode: 'party' })).status, 400);
+  const events = collect(base, (e) => e.type === 'swarm_report');
+  const res = await post(`${base}/run`, { instruction: 'two things', mode: 'swarm' });
+  assert.equal(res.status, 202);
+  assert.equal((await res.json()).mode, 'swarm');
+  await events;
+  assert.equal(ctxSeen.instruction, 'two things');
+  assert.deepEqual(ctxSeen.engine, { provider: 'claude', model: 'm' });
+  assert.equal(typeof ctxSeen.takeSteer, 'function');
+
+  await svc.close();
+  const base2 = await start([]);
+  assert.equal((await post(`${base2}/run`, { instruction: 'x', mode: 'swarm' })).status, 400);
+});
+
+test('swarm approvals are keyed by task and call id, so parallel tasks do not collide', async () => {
+  let answers;
+  const base = await start([], {
+    runSwarm: async ({ requestApproval }) => {
+      const c = call('a1', 'type', { text: 'sudo x' });
+      answers = await Promise.all([
+        requestApproval(c, 'r', { taskId: 't1', agent: 'desktop' }),
+        requestApproval(c, 'r', { taskId: 't2', agent: 'playwright' }),
+      ]);
+    },
+  });
+  const res = await post(`${base}/run`, { instruction: 'x', mode: 'swarm' });
+  assert.equal(res.status, 202);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await post(`${base}/approve`, { approvalId: 't2/a1', approved: true })).status, 204);
+  assert.equal((await post(`${base}/approve`, { approvalId: 't1/a1', approved: false })).status, 204);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(answers, [false, true]);
+});
+
+test('POST /steer queues a note for the next step; 409 without a run, 400 when empty', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const provider = createScriptedProvider([step([], 'done', true)]);
+  const base = await start([], {
+    makeProvider: () => ({
+      ...provider,
+      async start() { await gate; return step([call('c1', 'wait', { duration: 0 })], 'waiting'); },
+      step: (results, opts) => provider.step(results, opts),
+    }),
+  });
+  assert.equal((await post(`${base}/steer`, { text: 'hi' })).status, 409);
+  const events = collect(base, (e) => e.type === 'done');
+  await post(`${base}/run`, { instruction: 'x' });
+  assert.equal((await post(`${base}/steer`, { text: '  ' })).status, 400);
+  assert.equal((await post(`${base}/steer`, { text: 'use the blue button' })).status, 202);
+  release();
+  const evs = await events;
+  assert.ok(evs.some((e) => e.type === 'steer' && e.text === 'use the blue button'));
+  assert.deepEqual(provider.notes, ['use the blue button']);
+});
+
+test('streaming deltas reach clients as plan_delta and are not kept for replay', async () => {
+  const base = await start([], {
+    makeProvider: ({ onDelta } = {}) => ({
+      async start() { onDelta?.('Hel'); onDelta?.('lo'); await new Promise((r) => setTimeout(r, 80)); return { calls: [], text: 'Hello', done: true }; },
+      async step() { throw new Error('unused'); },
+    }),
+  });
+  const events = collect(base, (e) => e.type === 'done');
+  await post(`${base}/run`, { instruction: 'x' });
+  const evs = await events;
+  const deltas = evs.filter((e) => e.type === 'plan_delta').map((e) => e.text).join('');
+  assert.equal(deltas, 'Hello');
+  assert.ok(evs.findIndex((e) => e.type === 'plan_delta') < evs.findIndex((e) => e.type === 'plan'));
+  const replay = await collect(base, (e) => e.type === 'done');
+  assert.equal(replay.filter((e) => e.type === 'plan_delta').length, 0);
+});
+
+test('a client that stops reading is disconnected once its buffer passes the limit', async () => {
+  const big = 'x'.repeat(256 * 1024);
+  const steps = [];
+  for (let i = 0; i < 40; i++) steps.push(step([call(`w${i}`, 'wait', { duration: 0 })], big)); // 10 MB in all
+  steps.push(step([], 'done', true));
+  const inner = createRecordingExecutor({ screen, shots: [PNG] });
+  // Each action yields to the event loop, so a client that reads keeps up.
+  const executor = { ...inner, perform: async (c, o) => { await new Promise((r) => setTimeout(r, 5)); return inner.perform(c, o); } };
+  const base = await start(steps, { maxBufferedBytes: 2 * 1024 * 1024, maxSteps: 100, executor });
+  const port = Number(new URL(base).port);
+  // A raw socket that sends the request and then never reads.
+  const stalled = await new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      sock.write(`GET /events HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
+      sock.pause();
+      resolve(sock);
+    });
+    sock.on('error', () => {});
+    sock.once('error', reject);
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  let closed = false;
+  stalled.on('close', () => { closed = true; });
+  const events = collect(base, (e) => e.type === 'done');
+  await post(`${base}/run`, { instruction: 'x' });
+  await events;
+  // The paused socket only notices the server's close once it reads what was buffered.
+  stalled.resume();
+  for (let i = 0; i < 40 && !closed; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(closed, true);
+  assert.equal((await (await fetch(`${base}/health`)).json()).sseClients, 0);
 });

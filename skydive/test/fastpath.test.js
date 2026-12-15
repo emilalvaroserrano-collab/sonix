@@ -171,3 +171,36 @@ test('server falls back to mode:agent for unresolved commands', async () => {
     await h.svc.close();
   }
 });
+
+test('shortcut verbs map to their key chords', () => {
+  const cases = {
+    save: 'ctrl+s', copy: 'ctrl+c', paste: 'ctrl+v', undo: 'ctrl+z', redo: 'ctrl+shift+z',
+    'select all': 'ctrl+a', 'Select All.': 'ctrl+a', find: 'ctrl+f', 'new tab': 'ctrl+t', 'close tab': 'ctrl+w',
+  };
+  for (const [input, key] of Object.entries(cases)) assert.deepEqual(parseCommand(input), { verb: 'press', key }, input);
+  assert.equal(parseCommand('save the report as pdf'), null);
+});
+
+test('a shortcut runs without a screenshot or perception call', async () => {
+  let analyzed = 0;
+  const { run, executor } = fastCtx({ instruction: 'undo', perception: { analyze: async () => { analyzed++; return scene(); } } });
+  const out = await run();
+  assert.equal((await out.done).status, 'done');
+  assert.deepEqual(executor.log.map((c) => [c.name, c.input.text]), [['key', 'ctrl+z']]);
+  assert.equal(analyzed, 2); // observe and verify only: no targeted lookup
+});
+
+test('typed text that is visible afterwards verifies; text that is not ends as an error', async () => {
+  let calls = 0;
+  const before = scene(el(1, 'Search', [100, 100]));
+  const okCtx = fastCtx({
+    instruction: 'type "hello world" into Search',
+    perception: { analyze: async () => (++calls === 1 ? before : scene(el(1, 'Search', [100, 100]), el(2, 'Hello', [200, 100]), el(3, 'world', [260, 100]))) },
+  });
+  assert.equal((await (await okCtx.run()).done).status, 'done');
+
+  const badCtx = fastCtx({ instruction: 'type "hello world" into Search', perception: { analyze: async () => before } });
+  const res = await (await badCtx.run()).done;
+  assert.equal(res.status, 'failed');
+  assert.ok(badCtx.events.some((e) => e.type === 'error' && /typed text not visible/.test(e.message)));
+});

@@ -107,3 +107,16 @@ test('denials and approvals carry a reason', () => {
   assert.match(classify(call('type', { text: 'sudo reboot' }), screen).reason, /\w/);
   assert.match(classify(call('nope'), screen).reason, /\w/);
 });
+
+test('browser navigate is ok only for absolute http(s) URLs', () => {
+  assert.equal(risk(call('navigate', { url: 'https://example.com/a?b=1' })), 'ok');
+  assert.equal(risk(call('navigate', { url: 'http://127.0.0.1:8080/' })), 'ok');
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'chrome://settings', 'data:text/html,x', 'example.com', '', 42]) {
+    assert.equal(risk(call('navigate', { url })), 'deny', String(url));
+  }
+  assert.equal(risk(call('navigate', { url: `https://example.com/${'a'.repeat(5000)}` })), 'deny');
+});
+
+test('browser go_back is ok', () => {
+  assert.equal(risk(call('go_back', {})), 'ok');
+});

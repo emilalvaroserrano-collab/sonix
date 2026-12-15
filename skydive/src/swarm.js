@@ -210,7 +210,7 @@ export async function runSwarm({
         summary = out?.summary || lastPlan;
       } else {
         executor = agent.makeExecutor ? await agent.makeExecutor() : agent.executor;
-        const ctx = { taskId: t.id, goal, emit: taskEmit, signal: controller.signal };
+        const ctx = { taskId: t.id, goal, emit: taskEmit, signal: controller.signal, executor };
         const out = await runAgent({
           instruction: goal,
           provider: agent.makeProvider(),

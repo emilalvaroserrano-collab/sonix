@@ -356,3 +356,18 @@ test('an external agent that throws fails its task; one whose provider factory t
   assert.equal(out.results.b.status, 'failed');
   assert.ok(events.some((e) => e.type === 'error' && e.taskId === 'a' && e.agent === 'browser_use'));
 });
+
+test('runOptions receives the executor the task runs on', async () => {
+  const seen = [];
+  const made = [];
+  const agent = {
+    description: 'browser',
+    makeExecutor() { const e = createRecordingExecutor({ screen }); made.push(e); return e; },
+    makeProvider: () => createScriptedProvider([step([], 'ok', true)]),
+    runOptions: (ctx) => { seen.push(ctx.executor); return {}; },
+  };
+  const { run } = harness({ tasks: [task('a', 'playwright'), task('b', 'playwright')], agents: { playwright: agent } });
+  await run;
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen, made);
+});

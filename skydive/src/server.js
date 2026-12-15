@@ -12,6 +12,21 @@ const MAX_BODY = 64 * 1024;
 const MAX_INSTRUCTION = 4000;
 const MAX_SCREENS = 200;
 const MAX_HISTORY = 2000;
+const MAX_BUFFERED = 8 * 1024 * 1024; // an SSE client further behind than this is disconnected
+const DELTA_FLUSH_MS = 50;
+const MODES = new Set(['agent', 'swarm']);
+
+/** Human notes for a running run; every reader gets each note once. */
+function createSteerQueue() {
+  const notes = [];
+  return {
+    push: (text) => notes.push(text),
+    reader() {
+      let taken = 0;
+      return () => { const out = notes.slice(taken); taken = notes.length; return out; };
+    },
+  };
+}
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -44,7 +59,12 @@ function readJson(req) {
 
 /**
  * @param {{
- *   makeProvider: () => import('./types.js').Provider,
+ *   makeProvider: (opts?: {engine?: import('./types.js').Engine, onDelta?: (text: string) => void}) => import('./types.js').Provider,
+ *   resolveEngine?: (text: string|undefined) => import('./types.js').Engine,
+ *   runSwarm?: (ctx: {instruction: string, engine?: import('./types.js').Engine, emit: (e: object) => void,
+ *     signal: AbortSignal, requestApproval: Function, takeSteer: () => string[], steerReader: () => () => string[],
+ *     onDelta: (agent?: string) => (text: string) => void}) => Promise<unknown>,
+ *   maxBufferedBytes?: number,
  *   executor: import('./types.js').Executor,
  *   allowedOrigins?: string[],
  *   approvalTimeoutMs?: number,
@@ -65,6 +85,9 @@ export function createService({
   runOptions = () => ({}),
   tryFastPath,
   health = () => ({}),
+  resolveEngine,
+  runSwarm,
+  maxBufferedBytes = MAX_BUFFERED,
 }) {
   const origins = new Set(allowedOrigins);
   const clients = new Set();
@@ -93,12 +116,25 @@ export function createService({
     return out;
   }
 
+  function write(text) {
+    for (const res of clients) {
+      if (res.writableLength > maxBufferedBytes) {
+        clients.delete(res);
+        res.destroy();
+        continue;
+      }
+      res.write(text);
+    }
+  }
+
   function broadcast(event) {
     const ev = { ...event, seq: ++seq };
-    history.push(ev);
-    if (history.length > MAX_HISTORY) history = history.slice(-MAX_HISTORY);
-    const text = frame(ev);
-    for (const res of clients) res.write(text);
+    // Streaming deltas are live-only: the plan event that follows carries the full text.
+    if (ev.type !== 'plan_delta') {
+      history.push(ev);
+      if (history.length > MAX_HISTORY) history = history.slice(-MAX_HISTORY);
+    }
+    write(frame(ev));
   }
 
   /** The sequence number a Last-Event-ID header refers to, or 0 when it is absent or foreign. */
@@ -107,22 +143,49 @@ export function createService({
     return m && m[1] === boot ? Number(m[2]) : 0;
   }
 
-  function requestApproval(call) {
-    return new Promise((resolve) => { approvals.set(call.id, resolve); });
+  /** Approvals from swarm tasks are keyed `${taskId}/${callId}`, so parallel tasks never collide. */
+  function requestApproval(call, _reason, ctx) {
+    const key = ctx?.taskId ? `${ctx.taskId}/${call.id}` : call.id;
+    return new Promise((resolve) => { approvals.set(key, resolve); });
   }
 
-  function startRun(instruction) {
+  function startRun(instruction, { engine, mode: requested = 'agent' } = {}) {
     const runId = randomUUID();
     const controller = new AbortController();
-    active = { runId, controller };
+    const steer = createSteerQueue();
+    active = { runId, controller, steer };
     history = [];
     approvals.clear();
-    const emit = (e) => broadcast(serialize(runId, e));
+
+    // Deltas are coalesced per agent lane and flushed before any other event, so order holds.
+    const pendingDeltas = new Map();
+    let flushTimer = null;
+    const flush = () => {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+      for (const [agent, text] of pendingDeltas) {
+        broadcast(serialize(runId, { type: 'plan_delta', text, ...(agent ? { agent } : {}) }));
+      }
+      pendingDeltas.clear();
+    };
+    const emit = (e) => { if (pendingDeltas.size) flush(); broadcast(serialize(runId, e)); };
+    const onDelta = (agent) => (text) => {
+      if (!text || controller.signal.aborted) return;
+      pendingDeltas.set(agent ?? '', (pendingDeltas.get(agent ?? '') ?? '') + text);
+      flushTimer ??= setTimeout(flush, DELTA_FLUSH_MS);
+    };
     const ctx = { instruction, emit, signal: controller.signal, requestApproval };
 
     let decide;
     const mode = new Promise((r) => { decide = r; });
     const go = async () => {
+      if (requested === 'swarm') {
+        decide('swarm');
+        await runSwarm({
+          ...ctx, engine, onDelta, takeSteer: steer.reader(), steerReader: () => steer.reader(),
+        });
+        return;
+      }
       if (tryFastPath) {
         const fast = await tryFastPath(ctx);
         if (fast?.handled) {
@@ -134,19 +197,21 @@ export function createService({
       decide('agent');
       await runAgent({
         instruction,
-        provider: makeProvider(),
+        provider: makeProvider({ ...(engine ? { engine } : {}), onDelta: onDelta() }),
         executor,
         emit,
         signal: controller.signal,
         requestApproval,
         ...(approvalTimeoutMs ? { approvalTimeoutMs } : {}),
         ...(maxSteps ? { maxSteps } : {}),
+        takeSteer: steer.reader(),
         ...runOptions({ emit, signal: controller.signal }),
       });
     };
     go()
       .catch((err) => { decide('agent'); emit({ type: 'error', message: err.message, t: Date.now() }); })
       .finally(() => {
+        flush();
         for (const resolve of approvals.values()) resolve(false);
         approvals.clear();
         if (active?.runId === runId) active = null;
@@ -181,7 +246,10 @@ export function createService({
       return send(res, 204);
     }
     if (route === 'GET /health') {
-      return send(res, 200, { ok: true, running: Boolean(active), screen: executor.screen, ...health() });
+      return send(res, 200, {
+        ok: true, running: Boolean(active), screen: executor.screen, sseClients: clients.size,
+        swarm: Boolean(runSwarm), ...health(),
+      });
     }
     if (route === 'GET /events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -203,8 +271,21 @@ export function createService({
       const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
       if (!instruction) throw new HttpError(400, 'instruction is required');
       if (instruction.length > MAX_INSTRUCTION) throw new HttpError(400, `instruction exceeds ${MAX_INSTRUCTION} characters`);
+      const mode = body.mode ?? 'agent';
+      if (!MODES.has(mode)) throw new HttpError(400, `mode must be one of ${[...MODES].join(', ')}`);
+      if (mode === 'swarm' && !runSwarm) throw new HttpError(400, 'swarm mode is not available on this service');
+      if (body.engine !== undefined && typeof body.engine !== 'string') throw new HttpError(400, 'engine must be a string');
+      let engine;
+      if (resolveEngine) {
+        try {
+          engine = resolveEngine(body.engine?.trim() || undefined);
+        } catch (err) {
+          if (err.name === 'EngineError') throw new HttpError(400, err.message);
+          throw err;
+        }
+      }
       if (active) throw new HttpError(409, 'a run is already active');
-      const run = startRun(instruction);
+      const run = startRun(instruction, { engine, mode });
       // Answer once we know whether the local fast path took it (one screenshot + OCR at most).
       return send(res, 202, { runId: run.runId, mode: await run.mode });
     }
@@ -215,6 +296,15 @@ export function createService({
       approvals.delete(body.approvalId);
       resolve(body.approved === true);
       return send(res, 204);
+    }
+    if (route === 'POST /steer') {
+      const body = await readJson(req);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) throw new HttpError(400, 'text is required');
+      if (text.length > MAX_INSTRUCTION) throw new HttpError(400, `text exceeds ${MAX_INSTRUCTION} characters`);
+      if (!active) throw new HttpError(409, 'no run is active');
+      active.steer.push(text);
+      return send(res, 202, { queued: true });
     }
     if (route === 'POST /stop') {
       await readJson(req);

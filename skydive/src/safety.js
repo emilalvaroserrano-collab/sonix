@@ -16,6 +16,10 @@ export const KNOWN_TOOLS = new Set([
   'scroll', 'type', 'key', 'hold_key', 'wait',
 ]);
 
+/** Tools the browser executors add (see executors/browser-common.js). */
+export const BROWSER_TOOL_NAMES = new Set(['navigate', 'go_back']);
+const MAX_URL_CHARS = 2048;
+
 const MAX_WAIT_S = 300;
 const HOLD_APPROVAL_S = 10;
 const MAX_TYPE_CHARS = 10_000;
@@ -107,6 +111,15 @@ function firstMatch(rules, text) {
   return null;
 }
 
+function classifyBrowser(name, input) {
+  if (name === 'go_back') return ok();
+  if (typeof input.url !== 'string' || !input.url) return deny('navigate requires url');
+  if (input.url.length > MAX_URL_CHARS) return deny('url too long');
+  let protocol;
+  try { protocol = new URL(input.url).protocol; } catch { return deny('url is not absolute'); }
+  return protocol === 'http:' || protocol === 'https:' ? ok() : deny(`only http and https URLs, not ${protocol}`);
+}
+
 /**
  * Classify one model-requested action.
  * @param {import('./types.js').ToolCall} call
@@ -116,6 +129,7 @@ function firstMatch(rules, text) {
 export function classify(call, screen) {
   const name = call?.name;
   const input = call?.input && typeof call.input === 'object' ? call.input : {};
+  if (BROWSER_TOOL_NAMES.has(name)) return classifyBrowser(name, input);
   if (!KNOWN_TOOLS.has(name)) return deny(`unknown tool "${name}"`);
 
   switch (name) {

@@ -9,6 +9,7 @@
  * @param {{completions?: (object|Error)[]}} [opts]
  * @returns {import('../types.js').Provider & {
  *   received: import('../types.js').ToolResult[][],
+ *   notes: string[],
  *   instruction?: string,
  *   completeRequests: {system: string, prompt: string, schema: object}[],
  * }}
@@ -19,13 +20,15 @@ export function createScriptedProvider(steps, { completions = [] } = {}) {
   const next = () => queue.shift() ?? { calls: [], text: '', done: true };
   const provider = {
     received: [],
+    notes: [],
     completeRequests: [],
     async start(instruction) {
       provider.instruction = instruction;
       return next();
     },
-    async step(results) {
+    async step(results, opts) {
       provider.received.push(results);
+      if (opts?.note) provider.notes.push(opts.note);
       return next();
     },
     async complete({ system, prompt, schema }) {
