@@ -12,11 +12,14 @@ export const NOT_EXECUTED = 'Not executed: an earlier computer action in this tu
 export const STALE = 'Not executed: the screen changed since your last screenshot. Take a screenshot and try again.';
 export const UNCHANGED = 'Screen unchanged since your last screenshot.';
 export const APPROVAL_TIMEOUT_MS = 60_000;
+/** Stale batches in a row before the next batch runs unchecked (a video or animation never holds still). */
+export const MAX_STALE_IN_A_ROW = 3;
 
 class Stopped extends Error {}
 
-/** A call that acts at a screen position the model chose from its last screenshot. */
-const hasCoordinate = (call) => Array.isArray(call.input?.coordinate) || Array.isArray(call.input?.start_coordinate);
+/** A call that acts at a screen position or element the model chose from its last screenshot. */
+const isPositional = (call) =>
+  Array.isArray(call.input?.coordinate) || Array.isArray(call.input?.start_coordinate) || call.input?.element_id !== undefined;
 
 /**
  * Wait for a human decision, bounded by a timeout (deny) and the abort signal (stop).
@@ -63,8 +66,10 @@ function awaitApproval(requestApproval, call, reason, signal, timeoutMs) {
  *
  * Real-time options (all off when absent):
  * - `settle` is awaited after each batch, before the verify screenshot.
- * - `isStale` is asked once before a batch that holds a coordinate action; when it says the
- *   screen changed since the model's screenshot, no call of the batch runs (each gets STALE).
+ * - `isStale({signal, seen})` is asked once before a batch that holds a coordinate or element
+ *   action; `seen` is the PNG of the last full screenshot the model was sent. When it says the
+ *   screen changed since then, no call of the batch runs (each gets STALE). After
+ *   MAX_STALE_IN_A_ROW stale batches in a row, the next batch runs without the check.
  * - `takeSteer` returns queued human notes; they are joined into the next `provider.step` note.
  * - `escalateOnError` (default true) raises the provider's effort after a failed step.
  * Duplicate elimination is always on: a screenshot result equal to the last image the model
@@ -112,6 +117,8 @@ export async function runAgent({
   };
   let steps = 0;
   let lastSentFingerprint = null; // fingerprint of the last PNG the model was sent
+  let lastSeenScreen = null; // the last full screenshot the model was sent (not a zoom)
+  let staleInARow = 0;
 
   /** Run one call through gate, approval and executor. */
   async function execute(call) {
@@ -130,6 +137,7 @@ export async function runAgent({
     }
     const out = await untilStopped(executor.perform(prepared, { signal }));
     const result = { id: call.id, ...out };
+    if (out.png && prepared.name === 'screenshot') lastSeenScreen = out.png;
     if (out.png) {
       const fp = fingerprint(out.png);
       if (prepared.name === 'screenshot' && fp === lastSentFingerprint) return { id: call.id, text: UNCHANGED };
@@ -147,6 +155,7 @@ export async function runAgent({
     checkStop();
     const first = await untilStopped(executor.screenshot());
     lastSentFingerprint = fingerprint(first.png);
+    lastSeenScreen = first.png;
     const firstAnn = await annotateShot(first.png, { forModel: true });
     emit({ type: 'observe', png: first.png, ...(firstAnn ? { elements: firstAnn.elements } : {}) });
     let step = await untilStopped(provider.start(instruction, firstAnn ? { ...first, note: firstAnn.note } : first, { signal }));
@@ -168,9 +177,15 @@ export async function runAgent({
       const results = [];
       let failed = false;
       let stale = false;
-      if (isStale && step.calls.some(hasCoordinate)) {
-        stale = await bestEffort(() => isStale({ signal }), 'stale check', false) === true;
-        if (stale) emit({ type: 'stale' });
+      if (isStale && step.calls.some(isPositional)) {
+        if (staleInARow >= MAX_STALE_IN_A_ROW) {
+          emit({ type: 'recover', error: `The screen kept changing through ${staleInARow} checks in a row (a video or animation?); running this batch without the stale check.` });
+          staleInARow = 0;
+        } else {
+          stale = await bestEffort(() => isStale({ signal, seen: lastSeenScreen }), 'stale check', false) === true;
+          staleInARow = stale ? staleInARow + 1 : 0;
+          if (stale) emit({ type: 'stale' });
+        }
       }
       for (const call of step.calls) {
         if (stale) {

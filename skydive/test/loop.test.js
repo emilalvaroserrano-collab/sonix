@@ -367,3 +367,52 @@ test('a failing settle or isStale does not end the run', async () => {
   assert.equal((await run).status, 'done');
   assert.deepEqual(executor.log.map((c) => c.id), ['a']);
 });
+
+test('isStale is told the last screenshot the model saw, never the verify shot', async () => {
+  const A = Buffer.from('png-A');
+  const V1 = Buffer.from('png-verify-1');
+  const S = Buffer.from('png-S');
+  const V2 = Buffer.from('png-verify-2');
+  // Queue: first observation A, verify V1, screenshot action S, verify V2, then the last click.
+  const executor = createRecordingExecutor({ screen, shots: [A, V1, S, V2] });
+  const provider = createScriptedProvider([
+    step([call('c1', 'left_click', { coordinate: [1, 1] })]),
+    step([call('s', 'screenshot')]),
+    step([call('c2', 'left_click', { coordinate: [2, 2] })]),
+    step([], '', true),
+  ]);
+  const asked = [];
+  await runAgent({
+    instruction: 'x', provider, executor, emit: () => {},
+    signal: new AbortController().signal, requestApproval: async () => true,
+    isStale: async (o) => { asked.push(o.seen); return false; },
+  });
+  assert.equal(asked.length, 2);
+  assert.ok(asked[0].equals(A));
+  assert.ok(asked[1].equals(S));
+});
+
+test('a click by element id is stale-checked like a coordinate click', async () => {
+  const { run, executor, provider } = harness({
+    steps: [step([call('e', 'click_element', { element_id: 3 })]), step([], '', true)],
+    isStale: async () => true,
+  });
+  await run;
+  assert.equal(executor.log.length, 0);
+  assert.deepEqual(provider.received[0], [{ id: 'e', isError: true, text: STALE }]);
+});
+
+test('after three stale batches in a row the next batch runs without the check', async () => {
+  const click = (id) => step([call(id, 'left_click', { coordinate: [1, 1] })]);
+  const { run, executor, provider, events } = harness({
+    steps: [click('1'), click('2'), click('3'), click('4'), click('5'), step([], '', true)],
+    isStale: async () => true,
+  });
+  assert.equal((await run).status, 'done');
+  assert.deepEqual(provider.received.slice(0, 3).map((r) => r[0].text), [STALE, STALE, STALE]);
+  // The fourth runs unchecked; the count starts again, so the fifth is checked (and stale).
+  assert.deepEqual(executor.log.map((c) => c.id), ['4']);
+  assert.equal(provider.received[4][0].text, STALE);
+  const notice = events.find((e) => e.type === 'recover' && /kept changing/.test(e.error));
+  assert.ok(notice, 'a recover event explains the skipped check');
+});
