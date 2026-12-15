@@ -1,17 +1,25 @@
 /**
  * Deterministic provider for tests and demos: replays a fixed list of steps.
- * When the script runs out it reports completion.
+ * When the script runs out it reports completion. `complete` serves structured-output
+ * answers from a queue and throws when the queue is empty (or when the queued item is an Error).
  */
 
 /**
  * @param {import('../types.js').Step[]} steps
- * @returns {import('../types.js').Provider & {received: import('../types.js').ToolResult[][], instruction?: string}}
+ * @param {{completions?: (object|Error)[]}} [opts]
+ * @returns {import('../types.js').Provider & {
+ *   received: import('../types.js').ToolResult[][],
+ *   instruction?: string,
+ *   completeRequests: {system: string, prompt: string, schema: object}[],
+ * }}
  */
-export function createScriptedProvider(steps) {
+export function createScriptedProvider(steps, { completions = [] } = {}) {
   const queue = [...steps];
+  const answers = [...completions];
   const next = () => queue.shift() ?? { calls: [], text: '', done: true };
   const provider = {
     received: [],
+    completeRequests: [],
     async start(instruction) {
       provider.instruction = instruction;
       return next();
@@ -19,6 +27,13 @@ export function createScriptedProvider(steps) {
     async step(results) {
       provider.received.push(results);
       return next();
+    },
+    async complete({ system, prompt, schema }) {
+      provider.completeRequests.push({ system, prompt, schema });
+      if (!answers.length) throw new Error('no scripted completion left');
+      const answer = answers.shift();
+      if (answer instanceof Error) throw answer;
+      return answer;
     },
   };
   return provider;

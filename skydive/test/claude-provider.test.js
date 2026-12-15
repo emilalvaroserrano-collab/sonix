@@ -130,3 +130,130 @@ test('the abort signal reaches the API request', async () => {
   await p.start('x', shot, { signal: c.signal });
   assert.equal(options[0]?.signal, c.signal);
 });
+
+test('every request sets top-level cache_control for prefix caching', async () => {
+  const { client, requests } = fakeClient([
+    reply([toolUse('a', 'screenshot')]),
+    reply([{ type: 'text', text: 'ok' }], 'end_turn'),
+  ]);
+  const p = createClaudeProvider({ client, fallbacks: false });
+  await p.start('go', shot);
+  await p.step([{ id: 'a', png: PNG }]);
+  for (const r of requests) assert.deepEqual(r.cache_control, { type: 'ephemeral' });
+});
+
+test('the note is appended as text to that user turn, on start and on step', async () => {
+  const { client, requests } = fakeClient([
+    reply([toolUse('a', 'left_click', { coordinate: [1, 1] })]),
+    reply([{ type: 'text', text: 'ok' }], 'end_turn'),
+  ]);
+  const p = createClaudeProvider({ client, fallbacks: false });
+  await p.start('go', { ...shot, note: 'Detected elements:' }, { note: 'Hurry.' });
+  const first = requests[0].messages[0].content;
+  assert.deepEqual(first.slice(2), [{ type: 'text', text: 'Detected elements:' }, { type: 'text', text: 'Hurry.' }]);
+
+  await p.step([{ id: 'a', text: 'OK' }], { note: 'Use the menu instead.' });
+  const last = requests[1].messages.at(-1).content;
+  assert.equal(last[0].type, 'tool_result');
+  assert.deepEqual(last.at(-1), { type: 'text', text: 'Use the menu instead.' });
+  assert.equal(last.length, 2);
+});
+
+test('escalate raises effort one level at a time up to max, and later requests use it', async () => {
+  const { client, requests } = fakeClient([reply([{ type: 'text', text: 'ok' }], 'end_turn')]);
+  const p = createClaudeProvider({ client, fallbacks: false, effort: 'low' });
+  assert.equal(p.escalate(), 'medium');
+  assert.equal(p.escalate(), 'high');
+  assert.equal(p.escalate(), 'xhigh');
+  assert.equal(p.escalate(), 'max');
+  assert.equal(p.escalate(), null);
+  await p.start('x', shot);
+  assert.deepEqual(requests[0].output_config, { effort: 'max' });
+});
+
+test('complete asks for structured output and returns the parsed JSON', async () => {
+  const schema = { type: 'object', properties: { tasks: { type: 'array', items: { type: 'string' } } }, required: ['tasks'], additionalProperties: false };
+  const { client, requests, options } = fakeClient([reply([{ type: 'text', text: '{"tasks":["a","b"]}' }], 'end_turn')]);
+  const p = createClaudeProvider({ client, fallbacks: false, effort: 'medium' });
+  const c = new AbortController();
+  const out = await p.complete({ system: 'Plan.', prompt: 'Do two things', schema, signal: c.signal });
+  assert.deepEqual(out, { tasks: ['a', 'b'] });
+  const req = requests[0];
+  assert.deepEqual(req.output_config, { effort: 'medium', format: { type: 'json_schema', schema } });
+  assert.equal(req.system, 'Plan.');
+  assert.deepEqual(req.messages, [{ role: 'user', content: 'Do two things' }]);
+  assert.deepEqual(req.cache_control, { type: 'ephemeral' });
+  assert.equal(req.tools, undefined);
+  assert.equal(options[0]?.signal, c.signal);
+});
+
+test('complete keeps the conversation untouched', async () => {
+  const { client, requests } = fakeClient([
+    reply([toolUse('a', 'screenshot')]),
+    reply([{ type: 'text', text: '{"report":"r"}' }], 'end_turn'),
+    reply([{ type: 'text', text: 'ok' }], 'end_turn'),
+  ]);
+  const p = createClaudeProvider({ client, fallbacks: false });
+  await p.start('go', shot);
+  await p.complete({ system: 's', prompt: 'p', schema: { type: 'object' } });
+  await p.step([{ id: 'a', png: PNG }]);
+  assert.equal(requests[2].messages.length, 3);
+});
+
+test('complete rejects on refusal', async () => {
+  const { client } = fakeClient([{ content: [], stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber', explanation: 'no' } }]);
+  await assert.rejects(createClaudeProvider({ client }).complete({ system: 's', prompt: 'p', schema: { type: 'object' } }), ProviderRefusalError);
+});
+
+/** A client whose beta.messages.stream emits `events` ([name, ...args]) and then resolves `final`. */
+function streamingClient(final, events) {
+  const requests = [];
+  const options = [];
+  const stream = (params, opts) => {
+    requests.push(structuredClone(params));
+    options.push(opts);
+    const handlers = {};
+    const emitted = new Promise((resolve) => setImmediate(() => {
+      for (const [name, ...args] of events) for (const fn of handlers[name] ?? []) fn(...args);
+      resolve();
+    }));
+    const s = {
+      on(name, fn) { (handlers[name] ??= []).push(fn); return s; },
+      async finalMessage() { await emitted; return final; },
+    };
+    return s;
+  };
+  const create = async () => { throw new Error('create must not be called when streaming'); };
+  return { requests, options, client: { beta: { messages: { create, stream } } } };
+}
+
+test('with onDelta, the provider streams: text and non-empty thinking deltas, then finalMessage', async () => {
+  const final = reply([
+    { type: 'thinking', thinking: 'Opening the menu.', signature: 's' },
+    { type: 'text', text: 'Clicking.' },
+    toolUse('t1', 'left_click', { coordinate: [5, 5] }),
+  ]);
+  const { client, requests, options } = streamingClient(final, [
+    ['thinking', '', ''],
+    ['thinking', 'Opening the menu.', 'Opening the menu.'],
+    ['text', 'Click', 'Click'],
+    ['text', 'ing.', 'Clicking.'],
+  ]);
+  const deltas = [];
+  const p = createClaudeProvider({ client, onDelta: (t) => deltas.push(t) });
+  const c = new AbortController();
+  const step = await p.start('Open the menu', shot, { signal: c.signal });
+  assert.deepEqual(deltas, ['Opening the menu.', 'Click', 'ing.']);
+  assert.equal(step.text, 'Opening the menu.\nClicking.');
+  assert.deepEqual(step.calls, [{ id: 't1', name: 'left_click', input: { coordinate: [5, 5] } }]);
+  assert.deepEqual(requests[0].tools[0], { type: 'computer_toolset_20260801' });
+  assert.deepEqual(requests[0].cache_control, { type: 'ephemeral' });
+  assert.equal(options[0]?.signal, c.signal);
+});
+
+test('without onDelta the provider uses create even when stream exists', async () => {
+  const { client, requests } = fakeClient([reply([{ type: 'text', text: 'ok' }], 'end_turn')]);
+  client.beta.messages.stream = () => { throw new Error('stream must not be called'); };
+  await createClaudeProvider({ client }).start('x', shot);
+  assert.equal(requests.length, 1);
+});
