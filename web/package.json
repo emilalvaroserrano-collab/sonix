@@ -1,14 +1,22 @@
 {
-  "name": "tts-onnx-web",
+  "name": "sonix-skydive-web",
   "version": "1.0.0",
-  "description": "TTS inference using ONNX Runtime for Web Browser",
+  "description": "Sonix Skydive console: drive the agentic computer-use service, with Supertonic TTS as its voice",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "node --test test/console.e2e.mjs"
   },
-  "keywords": ["tts", "onnx", "speech-synthesis", "web"],
+  "keywords": [
+    "agent",
+    "computer-use",
+    "tts",
+    "onnx",
+    "speech-synthesis",
+    "web"
+  ],
   "author": "",
   "license": "MIT",
   "dependencies": {

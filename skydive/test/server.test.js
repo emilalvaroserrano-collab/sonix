@@ -44,8 +44,9 @@ async function collect(base, until, headers = {}) {
       buf = buf.slice(i + 2);
       const type = /^event: (.+)$/m.exec(chunk)?.[1];
       const data = /^data: (.+)$/m.exec(chunk)?.[1];
+      const id = /^id: (.+)$/m.exec(chunk)?.[1];
       if (!type || !data) continue;
-      const ev = { type, ...JSON.parse(data) };
+      const ev = { type, ...JSON.parse(data), ...(id ? { sseId: id } : {}) };
       events.push(ev);
       if (until(ev)) { reader.cancel(); return events; }
     }
@@ -80,6 +81,20 @@ test('POST /run starts a run and /events streams it to done', async () => {
   const observe = events.find((e) => e.type === 'observe');
   assert.equal(observe.png, undefined);
   assert.ok(observe.screenId);
+});
+
+test('/events frames carry ids; a reconnect with Last-Event-ID replays only what it missed', async () => {
+  const base = await start([step([], 'Done', true)]);
+  await post(`${base}/run`, { instruction: 'x' });
+  const all = await collect(base, (e) => e.type === 'done');
+  assert.ok(all.every((e) => e.sseId), 'every frame has an id');
+  assert.equal(new Set(all.map((e) => e.sseId)).size, all.length, 'ids are unique');
+  const cut = all[1].sseId;
+  const rest = await collect(base, (e) => e.type === 'done', { 'last-event-id': cut });
+  assert.deepEqual(rest.map((e) => e.sseId), all.slice(2).map((e) => e.sseId));
+  // An id from another service instance (e.g. before a restart) replays everything.
+  const fresh = await collect(base, (e) => e.type === 'done', { 'last-event-id': 'someoneelse-3' });
+  assert.equal(fresh.length, all.length);
 });
 
 test('screens are served as PNG; unknown ids are 404', async () => {

@@ -71,6 +71,11 @@ export function createService({
   const screens = new Map();
   const approvals = new Map();
   let history = [];
+  // SSE ids are `${boot}-${seq}` so a reconnecting EventSource (Last-Event-ID) gets only what it
+  // missed, and an id from an earlier service instance replays the whole run.
+  const boot = randomUUID().slice(0, 8);
+  let seq = 0;
+  const frame = (ev) => `id: ${boot}-${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`;
   let active = null; // { runId, controller }
   let allowedHosts = new Set();
 
@@ -88,11 +93,18 @@ export function createService({
     return out;
   }
 
-  function broadcast(ev) {
+  function broadcast(event) {
+    const ev = { ...event, seq: ++seq };
     history.push(ev);
     if (history.length > MAX_HISTORY) history = history.slice(-MAX_HISTORY);
-    const frame = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`;
-    for (const res of clients) res.write(frame);
+    const text = frame(ev);
+    for (const res of clients) res.write(text);
+  }
+
+  /** The sequence number a Last-Event-ID header refers to, or 0 when it is absent or foreign. */
+  function resumeAfter(lastEventId) {
+    const m = /^([0-9a-f]{8})-(\d+)$/.exec(lastEventId ?? '');
+    return m && m[1] === boot ? Number(m[2]) : 0;
   }
 
   function requestApproval(call) {
@@ -174,7 +186,8 @@ export function createService({
     if (route === 'GET /events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       res.write(': connected\n\n');
-      for (const ev of history) res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+      const after = resumeAfter(req.headers['last-event-id']);
+      for (const ev of history) if (ev.seq > after) res.write(frame(ev));
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return undefined;
