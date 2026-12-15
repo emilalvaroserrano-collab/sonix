@@ -51,7 +51,8 @@ function readJson(req) {
  *   maxSteps?: number,
  *   runOptions?: (ctx: {emit: (e: object) => void, signal: AbortSignal}) => object,
  *   tryFastPath?: (ctx: {instruction: string, emit: (e: object) => void, signal: AbortSignal,
- *                  requestApproval: (call: object, reason: string) => Promise<boolean>}) => Promise<boolean>,
+ *                  requestApproval: (call: object, reason: string) => Promise<boolean>})
+ *                 => Promise<{handled: boolean, done?: Promise<unknown>}>,
  *   health?: () => object,
  * }} opts
  */
@@ -107,8 +108,18 @@ export function createService({
     const emit = (e) => broadcast(serialize(runId, e));
     const ctx = { instruction, emit, signal: controller.signal, requestApproval };
 
+    let decide;
+    const mode = new Promise((r) => { decide = r; });
     const go = async () => {
-      if (tryFastPath && (await tryFastPath(ctx))) return 'fast';
+      if (tryFastPath) {
+        const fast = await tryFastPath(ctx);
+        if (fast?.handled) {
+          decide('fast');
+          await fast.done;
+          return;
+        }
+      }
+      decide('agent');
       await runAgent({
         instruction,
         provider: makeProvider(),
@@ -120,16 +131,15 @@ export function createService({
         ...(maxSteps ? { maxSteps } : {}),
         ...runOptions({ emit, signal: controller.signal }),
       });
-      return 'agent';
     };
-    const done = go()
-      .catch((err) => { emit({ type: 'error', message: err.message, t: Date.now() }); return 'agent'; })
+    go()
+      .catch((err) => { decide('agent'); emit({ type: 'error', message: err.message, t: Date.now() }); })
       .finally(() => {
         for (const resolve of approvals.values()) resolve(false);
         approvals.clear();
         if (active?.runId === runId) active = null;
       });
-    return { runId, done };
+    return { runId, mode };
   }
 
   function cors(req, res) {
@@ -181,10 +191,9 @@ export function createService({
       if (!instruction) throw new HttpError(400, 'instruction is required');
       if (instruction.length > MAX_INSTRUCTION) throw new HttpError(400, `instruction exceeds ${MAX_INSTRUCTION} characters`);
       if (active) throw new HttpError(409, 'a run is already active');
-      const { runId, done } = startRun(instruction);
-      // Report whether the local fast path handled it when that is known quickly.
-      const mode = await Promise.race([done, new Promise((r) => setTimeout(() => r('agent'), 50))]);
-      return send(res, 202, { runId, mode });
+      const run = startRun(instruction);
+      // Answer once we know whether the local fast path took it (one screenshot + OCR at most).
+      return send(res, 202, { runId: run.runId, mode: await run.mode });
     }
     if (route === 'POST /approve') {
       const body = await readJson(req);

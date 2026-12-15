@@ -14,6 +14,7 @@ import { createScriptedProvider } from './providers/scripted.js';
 import { createRecordingExecutor } from './executors/recording.js';
 import { createX11Executor } from './executors/x11.js';
 import { createPerceptionClient, createGrounding, GROUNDING_TOOLS } from './perception.js';
+import { runFastPath } from './fastpath.js';
 
 const { values: opt } = parseArgs({
   options: {
@@ -64,9 +65,10 @@ async function probePerception() {
   return null;
 }
 const perceptionInfo = await probePerception();
-const grounding = perceptionInfo
-  ? createGrounding({ perception: createPerceptionClient({ url: perceptionInfo.url }), executor })
-  : null;
+const perception = perceptionInfo
+  ? createPerceptionClient({ url: perceptionInfo.url })
+  : { analyze: async () => null }; // targeted instant commands fall back to the agent
+const grounding = perceptionInfo ? createGrounding({ perception, executor }) : null;
 
 let makeProvider;
 if (opt.scripted) {
@@ -90,6 +92,7 @@ const service = createService({
   executor,
   maxSteps: Number(opt['max-steps']),
   runOptions: (ctx) => (grounding ? grounding(ctx) : {}),
+  tryFastPath: (ctx) => runFastPath({ ...ctx, executor, perception }),
   ...(opt.origin?.length ? { allowedOrigins: opt.origin } : {}),
   health: () => ({
     executor: opt.recording ? 'recording' : 'x11',

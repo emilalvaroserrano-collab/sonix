@@ -12,6 +12,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createService } from '../src/server.js';
 import { createScriptedProvider } from '../src/providers/scripted.js';
 import { createX11Executor } from '../src/executors/x11.js';
+import { createPerceptionClient } from '../src/perception.js';
+import { runFastPath } from '../src/fastpath.js';
 
 const have = (b) => { try { execFileSync('which', [b], { stdio: 'ignore' }); return true; } catch { return false; } };
 const missing = ['Xvfb', 'xterm', 'import', 'python3'].filter((b) => !have(b));
@@ -99,5 +101,60 @@ describe('end-to-end on a real X display', { skip }, () => {
     await waitFor(() => lastEvent('done'));
     await sleep(300);
     assert.equal(readFileSync(out, 'utf8'), before);
+  });
+});
+
+const PY = new URL('../../perception/.venv/bin/python', import.meta.url).pathname;
+const perceptionSkip = skip || (existsSync(PY) ? false : 'perception venv missing (perception/.venv)');
+
+describe('instant commands with real perception on a real X display', { skip: perceptionSkip }, () => {
+  const display = ':91';
+  let xvfb; let term; let perc; let executor; let svc; let base;
+  const out = path.join(mkdtempSync(path.join(tmpdir(), 'skydive-fast-')), 'typed.txt');
+
+  before(async () => {
+    xvfb = spawn('Xvfb', [display, '-screen', '0', '1280x800x24', '-nolisten', 'tcp'], { stdio: 'ignore' });
+    perc = spawn(PY, ['-m', 'skydive_perception.server', '--port', '0', '--model', '/nonexistent.onnx'], {
+      cwd: new URL('../../perception/', import.meta.url).pathname, stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let log = '';
+    perc.stderr.on('data', (d) => { log += d; });
+    const url = await waitFor(() => /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(log)?.[1], 30_000)
+      .catch(() => { throw new Error(`perception did not start: ${log}`); });
+    term = spawn('xterm', ['-geometry', '60x8+0+0', '-fa', 'DejaVu Sans Mono', '-fs', '16', '-e', 'sh', '-c', `echo Ready; cat > '${out}'`], {
+      env: { ...process.env, DISPLAY: display }, stdio: 'ignore',
+    });
+    await waitFor(() => existsSync(out));
+    await sleep(1000);
+    executor = await createX11Executor({ display });
+    const perception = createPerceptionClient({ url });
+    svc = createService({
+      makeProvider: () => { throw new Error('the model must not be called for instant commands'); },
+      executor,
+      tryFastPath: (ctx) => runFastPath({ ...ctx, executor, perception }),
+    });
+    base = `http://127.0.0.1:${(await svc.listen(0)).port}`;
+  });
+
+  after(async () => {
+    await svc?.close();
+    executor?.close();
+    term?.kill();
+    perc?.kill();
+    xvfb?.kill();
+  });
+
+  const run = async (instruction) => {
+    const res = await fetch(`${base}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ instruction }) });
+    const body = await res.json();
+    await waitFor(async () => (await (await fetch(`${base}/health`)).json()).running === false);
+    return body;
+  };
+
+  test('"type ... into Ready" and "press enter" run locally against OCR of the live screen', async () => {
+    assert.equal((await run('type "hello fast" into Ready')).mode, 'fast');
+    assert.equal((await run('press enter')).mode, 'fast');
+    await waitFor(() => readFileSync(out, 'utf8').includes('\n'));
+    assert.equal(readFileSync(out, 'utf8'), 'hello fast\n');
   });
 });

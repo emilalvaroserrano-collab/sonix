@@ -1,0 +1,147 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseCommand, resolveCommand, runFastPath } from '../src/fastpath.js';
+import { createRecordingExecutor } from '../src/executors/recording.js';
+import { createService } from '../src/server.js';
+
+const screen = { width: 1280, height: 800 };
+const el = (id, label, center, extra = {}) => ({
+  id, kind: 'text', label, center, box: [center[0] - 20, center[1] - 10, center[0] + 20, center[1] + 10], conf: 0.9, ...extra,
+});
+const scene = (...elements) => ({ width: 1280, height: 800, elements });
+
+test('parseCommand understands the instant-command grammar', () => {
+  const cases = [
+    ['click Save', { verb: 'click', target: 'save' }],
+    ['Click the Save button', { verb: 'click', target: 'save button' }],
+    ['tap on Settings.', { verb: 'click', target: 'settings' }],
+    ['press Save', { verb: 'click', target: 'save' }],
+    ['double click report.pdf', { verb: 'double_click', target: 'report.pdf' }],
+    ['double-click on Trash', { verb: 'double_click', target: 'trash' }],
+    ['right click Desktop', { verb: 'right_click', target: 'desktop' }],
+    ['type "hello world" into Search', { verb: 'type', text: 'hello world', target: 'search' }],
+    ["type 'x' in the Name field", { verb: 'type', text: 'x', target: 'name field' }],
+    ['type "just text"', { verb: 'type', text: 'just text' }],
+    ['press enter', { verb: 'press', key: 'Return' }],
+    ['press Esc', { verb: 'press', key: 'Escape' }],
+    ['press page down', { verb: 'press', key: 'Page_Down' }],
+    ['press F5', { verb: 'press', key: 'F5' }],
+    ['press ctrl+s', { verb: 'press', key: 'ctrl+s' }],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(parseCommand(text), expected, text);
+});
+
+test('parseCommand returns null for anything else', () => {
+  for (const text of ['open my email', 'find the cheapest flight to Paris', 'click', 'type hello', '']) {
+    assert.equal(parseCommand(text), null, text);
+  }
+});
+
+test('a unique match resolves to calls at the exact center', () => {
+  const s = scene(el(1, 'File', [20, 10]), el(2, 'Save', [400, 300]));
+  assert.deepEqual(resolveCommand({ verb: 'click', target: 'save button' }, s).calls, [
+    { id: 'fast-1', name: 'left_click', input: { coordinate: [400, 300] } },
+  ]);
+  assert.deepEqual(resolveCommand({ verb: 'type', text: 'hi', target: 'file' }, s).calls, [
+    { id: 'fast-1', name: 'left_click', input: { coordinate: [20, 10] } },
+    { id: 'fast-2', name: 'type', input: { text: 'hi' } },
+  ]);
+  assert.deepEqual(resolveCommand({ verb: 'press', key: 'Return' }, null).calls, [
+    { id: 'fast-1', name: 'key', input: { text: 'Return' } },
+  ]);
+});
+
+test('a word inside a line resolves to the word center', () => {
+  const s = scene(el(1, 'Open Save Cancel', [50, 20], { words: [{ text: 'Open', box: [0, 10, 30, 30] }, { text: 'Save', box: [40, 10, 70, 30] }, { text: 'Cancel', box: [80, 10, 120, 30] }] }));
+  assert.deepEqual(resolveCommand({ verb: 'click', target: 'save' }, s).calls[0].input.coordinate, [55, 20]);
+});
+
+test('ambiguous, missing or fuzzy matches fall back to the agent', () => {
+  const two = scene(el(1, 'OK', [10, 10]), el(2, 'OK', [500, 10]));
+  assert.match(resolveCommand({ verb: 'click', target: 'ok' }, two).fallback, /ambiguous/);
+  assert.match(resolveCommand({ verb: 'click', target: 'nope' }, two).fallback, /no element/);
+  assert.match(resolveCommand({ verb: 'click', target: 'sav' }, scene(el(1, 'Save as…', [1, 1]))).fallback, /no element/);
+  assert.match(resolveCommand({ verb: 'click', target: 'ok' }, null).fallback, /perception/);
+});
+
+function fastCtx({ instruction, perception, approve = async () => true }) {
+  const executor = createRecordingExecutor({ screen });
+  const events = [];
+  return {
+    executor, events,
+    run: () => runFastPath({
+      instruction, executor, perception, emit: (e) => events.push(e),
+      signal: new AbortController().signal, requestApproval: approve,
+    }),
+  };
+}
+
+test('runFastPath executes a resolved command through the loop', async () => {
+  const { run, executor, events } = fastCtx({ instruction: 'click Save', perception: { analyze: async () => scene(el(2, 'Save', [400, 300])) } });
+  const out = await run();
+  assert.equal(out.handled, true);
+  assert.equal((await out.done).status, 'done');
+  assert.deepEqual(executor.log.map((c) => [c.name, c.input.coordinate]), [['left_click', [400, 300]]]);
+  assert.ok(events.some((e) => e.type === 'run_start' && e.mode === 'fast'));
+});
+
+test('runFastPath still asks for approval on risky typing', async () => {
+  let asked = null;
+  const { run, executor } = fastCtx({
+    instruction: 'type "sudo rm -rf /" into Terminal',
+    perception: { analyze: async () => scene(el(1, 'Terminal', [100, 100])) },
+    approve: async (call, reason) => { asked = { call, reason }; return false; },
+  });
+  const out = await run();
+  await out.done;
+  assert.equal(asked.call.name, 'type');
+  assert.deepEqual(executor.log.map((c) => c.name), ['left_click']);
+});
+
+test('runFastPath declines what it cannot resolve without acting', async () => {
+  const { run, executor, events } = fastCtx({ instruction: 'click OK', perception: { analyze: async () => scene(el(1, 'OK', [1, 1]), el(2, 'OK', [9, 9])) } });
+  const out = await run();
+  assert.equal(out.handled, false);
+  assert.match(out.reason, /ambiguous/);
+  assert.equal(executor.log.length, 0);
+  assert.ok(events.some((e) => e.type === 'fastpath' && e.handled === false));
+  assert.equal((await fastCtx({ instruction: 'open my email', perception: { analyze: async () => scene() } }).run()).handled, false);
+});
+
+async function serviceWith(perceptionScene) {
+  let providerCalls = 0;
+  const executor = createRecordingExecutor({ screen });
+  const svc = createService({
+    makeProvider: () => { providerCalls++; return { start: async () => ({ calls: [], text: 'agent', done: true }), step: async () => ({}) }; },
+    executor,
+    tryFastPath: (ctx) => runFastPath({ ...ctx, executor, perception: { analyze: async () => perceptionScene } }),
+  });
+  const { port } = await svc.listen(0);
+  return { svc, executor, base: `http://127.0.0.1:${port}`, providerCalls: () => providerCalls };
+}
+
+const postRun = (base, instruction) =>
+  fetch(`${base}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ instruction }) }).then((r) => r.json());
+
+test('server answers mode:fast and never calls the model for a resolved command', async () => {
+  const h = await serviceWith(scene(el(1, 'Save', [10, 10])));
+  try {
+    assert.equal((await postRun(h.base, 'click Save')).mode, 'fast');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(h.providerCalls(), 0);
+    assert.deepEqual(h.executor.log.map((c) => c.name), ['left_click']);
+  } finally {
+    await h.svc.close();
+  }
+});
+
+test('server falls back to mode:agent for unresolved commands', async () => {
+  const h = await serviceWith(scene(el(1, 'OK', [1, 1]), el(2, 'OK', [9, 9])));
+  try {
+    assert.equal((await postRun(h.base, 'click OK')).mode, 'agent');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(h.providerCalls(), 1);
+  } finally {
+    await h.svc.close();
+  }
+});

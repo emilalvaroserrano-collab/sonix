@@ -55,6 +55,14 @@ const norm = (s) => String(s).toLowerCase().replace(/[\s ]+/g, ' ').trim();
  * @returns {Element[]}
  */
 export function findElements(scene, query) {
+  return findMatches(scene, query).map((h) => h.el);
+}
+
+/**
+ * Like findElements, with each hit's rank: 0 exact label, 1 exact word, 2 prefix, 3 substring.
+ * @returns {{rank: number, el: Element}[]}
+ */
+export function findMatches(scene, query) {
   const q = norm(query);
   if (!q || !scene?.elements) return [];
   const hits = [];
@@ -70,7 +78,7 @@ export function findElements(scene, query) {
     if (label.startsWith(q)) hits.push({ rank: 2, el: e });
     else if (label.includes(q)) hits.push({ rank: 3, el: e });
   }
-  return hits.sort((a, b) => a.rank - b.rank || b.el.conf - a.el.conf).map((h) => h.el);
+  return hits.sort((a, b) => a.rank - b.rank || b.el.conf - a.el.conf);
 }
 
 /**

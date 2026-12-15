@@ -32,7 +32,7 @@ test('runs observe → plan → action → verify per step and ends done', async
     steps: [step([call('a', 'left_click', { coordinate: [5, 5] })], 'Clicking'), step([], 'Finished', true)],
   });
   assert.deepEqual(await run, { status: 'done', steps: 1 });
-  assert.deepEqual(types(events), ['run_start', 'observe', 'plan', 'action', 'verify', 'plan', 'done']);
+  assert.deepEqual(types(events), ['run_start', 'observe', 'plan', 'action', 'result', 'verify', 'plan', 'done']);
   assert.deepEqual(executor.log.map((c) => c.id), ['a']);
   assert.ok(events.every((e) => typeof e.t === 'number'));
 });
@@ -164,4 +164,15 @@ test('a provider error ends the run as failed with an error event', async () => 
   });
   assert.equal(result.status, 'failed');
   assert.match(events.at(-1).message, /API down/);
+});
+
+test('every executed or rejected call emits a result event without image data', async () => {
+  const { run, events } = harness({
+    steps: [step([call('a', 'screenshot'), call('b', 'left_click', { coordinate: [99999, 1] })]), step([], '', true)],
+  });
+  await run;
+  const results = events.filter((e) => e.type === 'result');
+  assert.deepEqual(results.map((r) => [r.id, Boolean(r.isError)]), [['a', false], ['b', true]]);
+  assert.ok(results.every((r) => !('png' in r)));
+  assert.match(results[1].text, /safety gate/);
 });

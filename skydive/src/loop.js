@@ -120,6 +120,7 @@ export async function runAgent({
       for (const call of step.calls) {
         if (failed) {
           results.push({ id: call.id, isError: true, text: NOT_EXECUTED });
+          emit({ type: 'result', id: call.id, isError: true, text: NOT_EXECUTED });
           continue;
         }
         checkStop();
@@ -134,6 +135,7 @@ export async function runAgent({
         }
         if (result.isError) failed = true;
         results.push(result);
+        emit({ type: 'result', id: call.id, isError: Boolean(result.isError), text: result.text ?? (result.png ? '[image]' : 'OK') });
       }
 
       consecutiveErrors = failed ? consecutiveErrors + 1 : 0;

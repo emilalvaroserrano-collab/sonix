@@ -75,7 +75,7 @@ test('POST /run starts a run and /events streams it to done', async () => {
   assert.ok(runId);
   assert.equal(mode, 'agent');
   const events = await collect(base, (e) => e.type === 'done');
-  assert.deepEqual(events.map((e) => e.type), ['run_start', 'observe', 'plan', 'action', 'verify', 'plan', 'done']);
+  assert.deepEqual(events.map((e) => e.type), ['run_start', 'observe', 'plan', 'action', 'result', 'verify', 'plan', 'done']);
   assert.ok(events.every((e) => e.runId === runId));
   const observe = events.find((e) => e.type === 'observe');
   assert.equal(observe.png, undefined);
