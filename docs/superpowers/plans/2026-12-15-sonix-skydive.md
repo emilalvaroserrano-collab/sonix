@@ -6,7 +6,7 @@
 
 **Architecture:** A local Node service (`skydive/`) owns the loop, the model provider, the X11 executor and the safety gate. The browser console (`web/`) talks to it over HTTP + Server-Sent Events. Providers and executors are interfaces, so everything is testable offline with a scripted provider and a recording executor; real input injection is tested against Xvfb.
 
-**Tech Stack:** Node 22 ESM, `node:test`, `@anthropic-ai/sdk`, Xvfb + xdotool + ImageMagick (`import`, `convert`), Vite (existing), Playwright (pre-installed) for the console test.
+**Tech Stack:** Node 22 ESM, Python 3.13 perception service (RapidOCR, YOLO26 via ONNX Runtime), `node:test`, `@anthropic-ai/sdk`, Xvfb + xdotool + ImageMagick (`import`, `convert`), Vite (existing), Playwright (pre-installed) for the console test.
 
 **Spec:** `docs/superpowers/specs/2026-12-15-sonix-skydive-design.md`
 
@@ -21,6 +21,8 @@
 - Defaults: `maxSteps` 50, `maxConsecutiveErrors` 3, approval timeout 60 s (timeout = deny).
 - Existing TTS behavior of `web/` (voice/language selection, synthesis, download) must keep working.
 - Do not modify other-language SDK directories.
+- YOLO26/Ultralytics (AGPL-3.0) weights are never committed; fetched by `perception/scripts/export_yolo26.py`.
+- Perception is optional at runtime: service down → screenshots only, fast path disabled.
 
 ## Review Focus
 
@@ -140,6 +142,50 @@
 - [ ] **Step 2:** Run → FAIL, implement `demo/click-and-type.json`, run → PASS.
 - [ ] **Step 3:** Commit `skydive: add end-to-end X11 test and demo script`.
 
+### Task 6A: Perception service (Python: OCR + YOLO26, change-driven)
+
+**Files:**
+- Create: `perception/pyproject.toml`, `perception/requirements.txt`, `perception/skydive_perception/{__init__,scene,diff,ocr,detector,server}.py`, `perception/scripts/export_yolo26.py`, `perception/scripts/train_ui.py`, `perception/tests/test_*.py`, `perception/.gitignore` (`models/`, `.venv/`)
+
+**Interfaces:**
+- Produces: `POST /analyze` (body: PNG bytes; header `X-Frame-Key` optional, frames with the same key are diffed against each other) → `{width, height, ms, changed:[[x0,y0,x1,y1]...], elements:[{id:int, kind:'text'|'control', label:str, box:[x0,y0,x1,y1], center:[x,y], conf:float}]}`, ids stable 1..N in reading order (top-to-bottom, left-to-right); `GET /health` → `{ok, ocr:true, detector:bool}`. Binds 127.0.0.1:8788.
+  Python: `changed_regions(prev: np.ndarray|None, cur: np.ndarray, tile=32, thresh=12) -> list[Box]`; `Analyzer.analyze(img: np.ndarray, key: str) -> Scene`; `Detector(path).detect(img) -> list[Element]` (YOLO26 end-to-end ONNX output `(1,N,6)` = x1,y1,x2,y2,score,cls; letterbox 640; conf ≥ 0.35); `Ocr().read(img, region) -> list[Element]`.
+- `export_yolo26.py`: downloads `yolo26n.pt`, exports ONNX to `perception/models/yolo26n.onnx`. `train_ui.py`: fine-tunes YOLO26 on a UI dataset YAML (documented, not run here).
+
+- [ ] **Step 1: Failing tests:** `changed_regions(None, img)` → whole frame; identical frames → `[]`; a 50x20 patch changed → one region covering it (within one tile margin); OCR on a PIL-rendered image with "Save" at (100,100) and "Cancel" at (300,100) → elements with those labels whose centers lie inside the drawn text bbox; second analyze with only "Cancel" region changed to "Close" → "Save" kept from cache, "Close" present, "Cancel" gone, `changed` non-empty; detector test skipped if `models/yolo26n.onnx` absent, else runs on a blank frame and returns a list; HTTP test: `/analyze` round-trip returns the schema above and rejects bodies > 20 MB and non-PNG with 400; server bound to 127.0.0.1.
+- [ ] **Step 2:** Run `pytest perception/tests -q` → FAIL.
+- [ ] **Step 3:** Implement. OCR only changed regions (padded 16 px, merged); drop cached elements intersecting changed regions; text elements from RapidOCR with score ≥ 0.5; controls from the detector when present; ids reassigned per response.
+- [ ] **Step 4:** Run → PASS; record analyze latency for a 1280x800 frame (full and incremental).
+- [ ] **Step 5:** Commit `perception: add change-driven OCR + YOLO26 service`.
+
+### Task 6B: Grounding and watching in the agent
+
+**Files:**
+- Create: `skydive/src/perception.js`, `skydive/test/perception.test.js`
+- Modify: `skydive/src/providers/claude.js`, `skydive/src/loop.js`, `skydive/src/safety.js`, `skydive/src/executors/*.js`, `skydive/src/server.js`, `skydive/src/cli.js`
+
+**Interfaces:**
+- Produces: `createPerceptionClient({url='http://127.0.0.1:8788', timeoutMs=3000}): {analyze(png:Buffer, key?:string): Promise<Scene|null>}` (null when unavailable, never throws); `Scene = {width,height,elements:Element[]}`; `formatScene(scene, max=150): string` (lines `[id] kind "label" @ (cx,cy)`); `findElements(scene, query:string): Element[]` (case-insensitive exact > prefix > contains, ties by conf); `waitForText({executor, perception, text, timeoutMs, intervalMs=250, signal}): Promise<Element|null>`.
+- Custom tools added to the Claude request next to the toolset: `click_element {element_id:int, button?:'left'|'right'|'double'}` and `wait_for_text {text:string, timeout_s:number ≤ 60}`, both `strict:true`; their results are plain `tool_result` (no `toolset_name`). Screenshot results get a second content block: text `Detected elements:\n` + `formatScene`.
+- New event `{type:'scene', screenId, elements}`; loop keeps the latest scene to resolve `click_element` (unknown id → error result).
+
+- [ ] **Step 1: Failing tests:** provider request includes both custom tools and the toolset; screenshot `tool_result` contains image + element text block; `click_element` with a known id performs `left_click` at the element center through the executor and through `classify`; unknown id → isError; `wait_for_text` resolves when a scripted perception returns the text on the 3rd poll and times out (fake timers) otherwise; perception client returns null on connection refused; `findElements` ordering.
+- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS.
+- [ ] **Step 5:** Commit `skydive: ground actions on local perception`.
+
+### Task 6C: Instant commands (local fast path)
+
+**Files:**
+- Create: `skydive/src/fastpath.js`, `skydive/test/fastpath.test.js`
+- Modify: `skydive/src/server.js` (`POST /run` tries the fast path first; response `{runId, mode:'fast'|'agent'}`)
+
+**Interfaces:**
+- Produces: `parseCommand(text): {verb:'click'|'double_click'|'right_click'|'type'|'press', target?:string, text?:string, key?:string} | null` — grammar: `(click|press|tap) <target>`, `double click <target>`, `right click <target>`, `type "<text>"|'<text>' into|in <target>`, `press <key>` where key ∈ {enter, return, tab, escape, esc, backspace, delete, up, down, left, right, space, page up, page down, home, end, f1–f12} or a `ctrl+x`-style combo; `resolveCommand(cmd, scene): {calls: ToolCall[]} | {fallback: string}` — fallback when no match or more than one equally good match; `runFastPath({instruction, executor, perception, emit, requestApproval}): Promise<{handled:boolean}>` (still classifies every call).
+
+- [ ] **Step 1: Failing tests:** parse table (incl. "Click the Save button" → target "save button" matching label "Save"; "open my email" → null); unique match → calls with exact centers; two "OK" labels → fallback; `type "sudo rm -rf /" into Terminal` → approval requested; server: fast-path instruction completes with `mode:'fast'` and no provider call; ambiguous instruction → `mode:'agent'`.
+- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS.
+- [ ] **Step 5:** Commit `skydive: add local instant-command fast path`.
+
 ### Task 7: Sonix Skydive console
 
 **Files:**
@@ -148,7 +194,7 @@
 
 **Interfaces:**
 - Consumes: service routes from Task 5; `window.SKYDIVE_URL` default `http://127.0.0.1:8787`.
-- Produces: console UI with element ids the test relies on: `#instruction`, `#runBtn`, `#stopBtn`, `#micBtn`, `#screen` (img), `#loop` (five stage elements `data-stage="observe|understand|plan|execute|verify"`, active one gets class `active`), `#log` (one `li` per event), `#approval` (visible only on `approval_request`, with `#approveBtn`, `#denyBtn`), `#status`, `#narrate` (checkbox, default off), and the original TTS controls inside a collapsible `#voiceLab`.
+- Produces: console UI with element ids the test relies on: `#instruction`, `#runBtn`, `#stopBtn`, `#micBtn`, `#screen` (img), `#loop` (five stage elements `data-stage="observe|understand|plan|execute|verify"`, active one gets class `active`), `#log` (one `li` per event), `#approval` (visible only on `approval_request`, with `#approveBtn`, `#denyBtn`), `#status`, `#narrate` (checkbox, default off), `#overlay` (canvas over `#screen` drawing `scene` element boxes with ids, toggle `#showBoxes`), and the original TTS controls inside a collapsible `#voiceLab`.
 
 - [ ] **Step 1: Write failing Playwright test** (`web/test/console.e2e.mjs`; starts the service with `--scripted` and a recording executor via a tiny test harness, plus `vite`): load the page; title/brand contain "Sonix Skydive"; enter an instruction and click Run; `#loop` stages light in order and `#screen` `src` updates; `#log` gains entries; a scripted approval makes `#approval` visible, `#denyBtn` hides it and logs the denial; `#stopBtn` ends a long scripted run; with the service stopped, `#status` shows a disconnected message and Run is disabled. Also assert the voice lab still exposes the voice and language selects.
 - [ ] **Step 2:** Run → FAIL.
