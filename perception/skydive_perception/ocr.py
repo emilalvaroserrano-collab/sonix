@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import accel
 from .scene import Box, Element, word_boxes
 
 MIN_SCORE = 0.5
@@ -26,6 +27,13 @@ class Ocr:
             use_angle_cls=False,
         )
         self.min_score = min_score
+        self.sessions = _ort_sessions(self.engine)
+        # RapidOCR 1.2 only knows CUDA (and only with onnxruntime-gpu); move its sessions onto
+        # whichever accelerator accel picked through ONNX Runtime's own API instead.
+        chosen = accel.providers()
+        if chosen != [accel.CPU]:
+            for session in self.sessions:
+                session.set_providers(chosen)
 
     def read(self, img: np.ndarray, region: Box | None = None) -> list[Element]:
         """OCR the whole RGB image, or only `region`; boxes are returned in full-image coordinates."""
@@ -48,3 +56,21 @@ class Ocr:
             box = (int(min(xs)) + ox, int(min(ys)) + oy, int(round(max(xs))) + ox, int(round(max(ys))) + oy)
             elements.append(Element(kind="text", label=text, box=box, conf=score, words=word_boxes(text, box)))
         return elements
+
+
+def _ort_sessions(obj, depth: int = 3) -> list:
+    """The ONNX Runtime sessions held by RapidOCR's detector/recognizer objects, in creation order."""
+    import onnxruntime as ort
+
+    found: list = []
+
+    def walk(o, d):
+        if isinstance(o, ort.InferenceSession):
+            if all(o is not f for f in found):
+                found.append(o)
+        elif d > 0 and hasattr(o, "__dict__"):
+            for v in vars(o).values():
+                walk(v, d - 1)
+
+    walk(obj, depth)
+    return found
