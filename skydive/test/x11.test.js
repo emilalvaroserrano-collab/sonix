@@ -1,0 +1,159 @@
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createX11Executor } from '../src/executors/x11.js';
+
+function have(bin) {
+  try { execFileSync('which', [bin], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+// xdotool is only a test oracle (pointer location); input goes through skydive's XTEST injector.
+const missing = ['Xvfb', 'xdotool', 'import', 'python3'].filter((b) => !have(b));
+const skip = missing.length ? `missing ${missing.join(', ')}` : false;
+
+async function startXvfb(display, geometry) {
+  const proc = spawn('Xvfb', [display, '-screen', '0', geometry, '-nolisten', 'tcp'], { stdio: 'ignore' });
+  for (let i = 0; i < 50; i++) {
+    try {
+      execFileSync('xdotool', ['getdisplaygeometry'], { env: { ...process.env, DISPLAY: display }, stdio: 'ignore' });
+      return proc;
+    } catch { await sleep(100); }
+  }
+  proc.kill();
+  throw new Error(`Xvfb ${display} did not start`);
+}
+
+function mouse(display) {
+  const out = execFileSync('xdotool', ['getmouselocation', '--shell'], { env: { ...process.env, DISPLAY: display } }).toString();
+  const x = Number(/X=(\d+)/.exec(out)[1]);
+  const y = Number(/Y=(\d+)/.exec(out)[1]);
+  return { x, y };
+}
+
+function pngSize(buf) {
+  assert.equal(buf.subarray(1, 4).toString(), 'PNG');
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+describe('X11 executor on a 1280x800 Xvfb', { skip }, () => {
+  const display = ':98';
+  let xvfb;
+  let ex;
+  before(async () => {
+    xvfb = await startXvfb(display, '1280x800x24');
+    ex = await createX11Executor({ display });
+  });
+  after(() => { ex?.close(); xvfb?.kill(); });
+
+  test('reports the screen size', () => {
+    assert.deepEqual(ex.screen, { width: 1280, height: 800 });
+  });
+
+  test('left_click moves the pointer to the coordinate', async () => {
+    const r = await ex.perform({ id: '1', name: 'left_click', input: { coordinate: [400, 300] } });
+    assert.equal(r.text, 'OK');
+    assert.deepEqual(mouse(display), { x: 400, y: 300 });
+  });
+
+  test('cursor_position reports the pointer after mouse_move', async () => {
+    await ex.perform({ id: '2', name: 'mouse_move', input: { coordinate: [123, 456] } });
+    const r = await ex.perform({ id: '3', name: 'cursor_position', input: {} });
+    assert.equal(r.text, 'X=123, Y=456');
+  });
+
+  test('screenshot returns a PNG the size of the screen', async () => {
+    const shot = await ex.screenshot();
+    assert.deepEqual(pngSize(shot.png), { width: 1280, height: 800 });
+    assert.equal(shot.width, 1280);
+  });
+
+  test('screenshot member returns png', async () => {
+    const r = await ex.perform({ id: '4', name: 'screenshot', input: {} });
+    assert.deepEqual(pngSize(r.png), { width: 1280, height: 800 });
+  });
+
+  test('zoom returns a PNG of the region', async () => {
+    const r = await ex.perform({ id: '5', name: 'zoom', input: { region: [0, 0, 200, 100] } });
+    assert.deepEqual(pngSize(r.png), { width: 200, height: 100 });
+  });
+
+  test('key and type succeed', async () => {
+    assert.equal((await ex.perform({ id: '6', name: 'key', input: { text: 'ctrl+s' } })).text, 'OK');
+    assert.equal((await ex.perform({ id: '7', name: 'type', input: { text: 'hi' } })).text, 'OK');
+  });
+
+  test('left_click_drag ends at the target', async () => {
+    await ex.perform({ id: '8', name: 'left_click_drag', input: { start_coordinate: [10, 10], coordinate: [600, 500] } });
+    assert.deepEqual(mouse(display), { x: 600, y: 500 });
+  });
+
+  test('scroll with coordinate moves there first', async () => {
+    await ex.perform({ id: '9', name: 'scroll', input: { coordinate: [50, 60], scroll_direction: 'down', scroll_amount: 2 } });
+    assert.deepEqual(mouse(display), { x: 50, y: 60 });
+  });
+
+  test('typed text and keys reach a real application', { skip: have('xterm') ? false : 'xterm missing' }, async () => {
+    const out = path.join(mkdtempSync(path.join(tmpdir(), 'skydive-')), 'typed.txt');
+    const term = spawn('xterm', ['-geometry', '80x10+0+0', '-u8', '-e', 'sh', '-c', `cat > '${out}'`], {
+      env: { ...process.env, DISPLAY: display, LC_ALL: 'C.UTF-8' }, stdio: 'ignore',
+    });
+    try {
+      await sleep(1500);
+      await ex.perform({ id: 't0', name: 'left_click', input: { coordinate: [100, 50] } });
+      await ex.perform({ id: 't1', name: 'type', input: { text: 'Hello World! a_b-c café' } });
+      await ex.perform({ id: 't2', name: 'key', input: { text: 'Return' } });
+      await ex.perform({ id: 't3', name: 'type', input: { text: 'x' } });
+      await ex.perform({ id: 't4', name: 'key', input: { text: 'BackSpace' } });
+      await ex.perform({ id: 't5', name: 'type', input: { text: 'second' } });
+      await ex.perform({ id: 't6', name: 'key', input: { text: 'Return', repeat: 1 } });
+      await sleep(500);
+      assert.equal(readFileSync(out, 'utf8'), 'Hello World! a_b-c café\nsecond\n');
+    } finally {
+      term.kill();
+    }
+  });
+
+  test('unknown member rejects', async () => {
+    await assert.rejects(ex.perform({ id: '10', name: 'self_destruct', input: {} }), /unsupported/);
+  });
+});
+
+describe('X11 executor on a 3840x2160 Xvfb (downscaled)', { skip }, () => {
+  const display = ':97';
+  let xvfb;
+  let ex;
+  before(async () => {
+    xvfb = await startXvfb(display, '3840x2160x24');
+    ex = await createX11Executor({ display });
+  });
+  after(() => { ex?.close(); xvfb?.kill(); });
+
+  test('screen is reported in model space within limits', () => {
+    assert.ok(Math.max(ex.screen.width, ex.screen.height) <= 2576);
+    assert.ok(ex.screen.width < 3840);
+  });
+
+  test('screenshot is downscaled to the model-space size', async () => {
+    const shot = await ex.screenshot();
+    assert.deepEqual(pngSize(shot.png), ex.screen);
+  });
+
+  test('a click at the model-space midpoint lands at the real midpoint', async () => {
+    const mx = Math.round(ex.screen.width / 2);
+    const my = Math.round(ex.screen.height / 2);
+    await ex.perform({ id: '1', name: 'left_click', input: { coordinate: [mx, my] } });
+    const m = mouse(display);
+    assert.ok(Math.abs(m.x - 1920) <= 2, `x=${m.x}`);
+    assert.ok(Math.abs(m.y - 1080) <= 2, `y=${m.y}`);
+  });
+
+  test('cursor_position is reported in model space', async () => {
+    await ex.perform({ id: '2', name: 'mouse_move', input: { coordinate: [100, 100] } });
+    const r = await ex.perform({ id: '3', name: 'cursor_position', input: {} });
+    const [, x, y] = /X=(\d+), Y=(\d+)/.exec(r.text).map(Number);
+    assert.ok(Math.abs(x - 100) <= 1 && Math.abs(y - 100) <= 1, r.text);
+  });
+});
