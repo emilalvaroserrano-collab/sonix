@@ -60,6 +60,17 @@ Arabic (`ar`), Bulgarian (`bg`), Croatian (`hr`), Czech (`cs`), Danish (`da`), D
 
 ---
 
+## Sonix Skydive
+
+This fork adds **Sonix Skydive**, an agent that uses a computer the way a person does. You give it
+an instruction, and it looks at the screen, plans with Claude, moves the mouse and types, then
+checks the result. It asks you before anything risky. Supertonic reads each step aloud. The web
+demo in [`web/`](web/) is now the Skydive console, and the original text-to-speech demo is in its
+voice lab.
+
+- [Setup, safety model and limitations](skydive/README.md)
+- [Architecture, loop and event protocol](docs/skydive-architecture.md)
+
 ## Quick Start
 
 Install the Python SDK and generate speech immediately. On the first run, Supertonic downloads the model assets from Hugging Face automatically.

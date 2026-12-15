@@ -1,6 +1,17 @@
-# Supertonic Web Example
+# Sonix Skydive console and Supertonic web example
 
-This example demonstrates how to use Supertonic in a web browser using ONNX Runtime Web.
+This page is the console for [Sonix Skydive](../skydive/README.md), the computer-use agent. It
+needs the Skydive service on `http://127.0.0.1:8787`; to point it at another address, set
+`window.SKYDIVE_URL` before `main.js` loads. The console shows the agent's view of the screen and
+each step of the loop, lets you allow or deny risky actions, and can narrate the run with
+Supertonic.
+
+The original Supertonic text-to-speech demo is in the page's **Voice lab** section, unchanged. The
+rest of this README describes that demo, which runs Supertonic in the browser with ONNX Runtime
+Web.
+
+Run the console's browser test with `npm run test:e2e`; see the Skydive README for its
+requirements.
 
 ## 📰 Update News
 
