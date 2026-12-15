@@ -1,0 +1,167 @@
+import { test, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { runAgent, NOT_EXECUTED } from '../src/loop.js';
+import { createScriptedProvider } from '../src/providers/scripted.js';
+import { createRecordingExecutor } from '../src/executors/recording.js';
+
+const screen = { width: 1280, height: 800 };
+const call = (id, name, input = {}) => ({ id, name, input });
+const step = (calls, text = '', done = false) => ({ calls, text, done });
+
+function harness({ steps, failOn, approve = async () => true, ...rest }) {
+  const provider = createScriptedProvider(steps);
+  const executor = createRecordingExecutor({ screen, failOn });
+  const events = [];
+  const controller = new AbortController();
+  const run = runAgent({
+    instruction: 'do it',
+    provider,
+    executor,
+    emit: (e) => events.push(e),
+    signal: controller.signal,
+    requestApproval: approve,
+    ...rest,
+  });
+  return { provider, executor, events, controller, run };
+}
+
+const types = (events) => events.map((e) => e.type);
+
+test('runs observe → plan → action → verify per step and ends done', async () => {
+  const { run, events, executor } = harness({
+    steps: [step([call('a', 'left_click', { coordinate: [5, 5] })], 'Clicking'), step([], 'Finished', true)],
+  });
+  assert.deepEqual(await run, { status: 'done', steps: 1 });
+  assert.deepEqual(types(events), ['run_start', 'observe', 'plan', 'action', 'verify', 'plan', 'done']);
+  assert.deepEqual(executor.log.map((c) => c.id), ['a']);
+  assert.ok(events.every((e) => typeof e.t === 'number'));
+});
+
+test('a failed call stops the batch; later calls are reported as not executed', async () => {
+  const { run, provider } = harness({
+    steps: [step([call('a', 'mouse_move', { coordinate: [1, 1] }), call('b', 'type', { text: 'x' }), call('c', 'key', { text: 'Return' })]), step([], '', true)],
+    failOn: new Set(['type']),
+  });
+  await run;
+  const [res] = provider.received;
+  assert.deepEqual(res[0], { id: 'a', text: 'OK' });
+  assert.equal(res[1].isError, true);
+  assert.match(res[1].text, /simulated failure/);
+  assert.deepEqual(res[2], { id: 'c', isError: true, text: NOT_EXECUTED });
+});
+
+test('approve-class action waits for approval and then runs', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { run, events, executor } = harness({
+    steps: [step([call('a', 'type', { text: 'sudo ls' })]), step([], '', true)],
+    approve: () => gate,
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.ok(types(events).includes('approval_request'));
+  assert.equal(executor.log.length, 0);
+  release(true);
+  await run;
+  assert.deepEqual(executor.log.map((c) => c.id), ['a']);
+  assert.deepEqual(events.find((e) => e.type === 'approval_result'), { type: 'approval_result', id: 'a', approved: true, t: events.find((e) => e.type === 'approval_result').t });
+});
+
+test('denied approval yields an error result and nothing executes', async () => {
+  const { run, executor, provider } = harness({
+    steps: [step([call('a', 'type', { text: 'sudo rm -rf /' })]), step([], '', true)],
+    approve: async () => false,
+  });
+  await run;
+  assert.equal(executor.log.length, 0);
+  assert.equal(provider.received[0][0].isError, true);
+  assert.match(provider.received[0][0].text, /not approved/i);
+});
+
+test('an unanswered approval is denied after the timeout', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { run, executor, provider, events } = harness({
+      steps: [step([call('a', 'type', { text: 'sudo ls' })]), step([], '', true)],
+      approve: () => new Promise(() => {}),
+    });
+    for (let i = 0; i < 5 && !types(events).includes('approval_request'); i++) await new Promise((r) => setImmediate(r));
+    mock.timers.tick(59_999);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(provider.received.length, 0);
+    mock.timers.tick(1);
+    assert.deepEqual(await run, { status: 'done', steps: 1 });
+    assert.equal(executor.log.length, 0);
+    assert.match(provider.received[0][0].text, /timed out/i);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('deny-class action never reaches the executor', async () => {
+  const { run, executor, provider } = harness({
+    steps: [step([call('a', 'left_click', { coordinate: [99999, 1] })]), step([], '', true)],
+  });
+  await run;
+  assert.equal(executor.log.length, 0);
+  assert.match(provider.received[0][0].text, /safety/i);
+});
+
+test('abort during a pending approval stops the run', async () => {
+  const { run, controller, executor, events } = harness({
+    steps: [step([call('a', 'type', { text: 'sudo ls' }), call('b', 'key', { text: 'Return' })]), step([], '', true)],
+    approve: () => new Promise(() => {}),
+  });
+  await new Promise((r) => setImmediate(r));
+  controller.abort();
+  assert.equal((await run).status, 'stopped');
+  assert.equal(executor.log.length, 0);
+  assert.equal(events.at(-1).type, 'stopped');
+});
+
+test('abort between steps stops before the next action', async () => {
+  const h = harness({
+    steps: [step([call('a', 'mouse_move', { coordinate: [1, 1] })]), step([call('b', 'mouse_move', { coordinate: [2, 2] })])],
+  });
+  h.controller.abort();
+  assert.equal((await h.run).status, 'stopped');
+  assert.equal(h.executor.log.length, 0);
+});
+
+test('maxSteps bounds an endless provider', async () => {
+  const endless = Array.from({ length: 10 }, (_, i) => step([call(`s${i}`, 'mouse_move', { coordinate: [1, 1] })]));
+  const { run, events } = harness({ steps: endless, maxSteps: 2 });
+  assert.deepEqual(await run, { status: 'budget', steps: 2 });
+  assert.equal(events.at(-1).type, 'budget');
+});
+
+test('consecutive failing steps end the run as failed', async () => {
+  const failing = Array.from({ length: 10 }, (_, i) => step([call(`s${i}`, 'type', { text: 'x' })]));
+  const { run, events } = harness({ steps: failing, failOn: new Set(['type']), maxConsecutiveErrors: 3 });
+  assert.equal((await run).status, 'failed');
+  assert.equal(types(events).filter((t) => t === 'recover').length, 3);
+  assert.equal(events.at(-1).type, 'error');
+});
+
+test('a successful step resets the consecutive error count', async () => {
+  const steps = [
+    step([call('1', 'type', { text: 'x' })]),
+    step([call('2', 'type', { text: 'x' })]),
+    step([call('3', 'mouse_move', { coordinate: [1, 1] })]),
+    step([call('4', 'type', { text: 'x' })]),
+    step([call('5', 'type', { text: 'x' })]),
+    step([], '', true),
+  ];
+  const { run } = harness({ steps, failOn: new Set(['type']), maxConsecutiveErrors: 3 });
+  assert.equal((await run).status, 'done');
+});
+
+test('a provider error ends the run as failed with an error event', async () => {
+  const provider = { start: async () => { throw new Error('API down'); }, step: async () => ({}) };
+  const events = [];
+  const result = await runAgent({
+    instruction: 'x', provider, executor: createRecordingExecutor({ screen }),
+    emit: (e) => events.push(e), signal: new AbortController().signal, requestApproval: async () => true,
+  });
+  assert.equal(result.status, 'failed');
+  assert.match(events.at(-1).message, /API down/);
+});

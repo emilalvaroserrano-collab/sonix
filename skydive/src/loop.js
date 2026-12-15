@@ -1,0 +1,157 @@
+/**
+ * The Skydive feedback loop: Observe → Understand → Plan → Execute → Verify → (Adapt) → repeat.
+ *
+ * Every action passes the safety gate; risky ones wait for a human. A batch stops at its
+ * first failure and the remaining calls are reported as not executed. The run ends when
+ * the model reports completion, the user stops it, a budget is exhausted, or errors persist.
+ */
+import { classify } from './safety.js';
+
+export const NOT_EXECUTED = 'Not executed: an earlier computer action in this turn failed.';
+export const APPROVAL_TIMEOUT_MS = 60_000;
+
+class Stopped extends Error {}
+
+/**
+ * Wait for a human decision, bounded by a timeout (deny) and the abort signal (stop).
+ * @returns {Promise<{approved: boolean, reason?: string}>}
+ */
+function awaitApproval(requestApproval, call, reason, signal, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(() => resolve({ approved: false, reason: 'approval timed out' })), timeoutMs);
+    const onAbort = () => finish(() => reject(new Stopped()));
+    function finish(fn) {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      fn();
+    }
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve()
+      .then(() => requestApproval(call, reason))
+      .then(
+        (approved) => finish(() => resolve({ approved: approved === true, reason: approved === true ? undefined : 'not approved by the user' })),
+        (err) => finish(() => resolve({ approved: false, reason: `approval failed: ${err.message}` })),
+      );
+  });
+}
+
+/**
+ * @param {{
+ *   instruction: string,
+ *   provider: import('./types.js').Provider,
+ *   executor: import('./types.js').Executor,
+ *   emit: (event: object) => void,
+ *   signal: AbortSignal,
+ *   requestApproval: (call: import('./types.js').ToolCall, reason: string) => Promise<boolean>,
+ *   maxSteps?: number,
+ *   maxConsecutiveErrors?: number,
+ *   approvalTimeoutMs?: number,
+ *   prepareCall?: (call: import('./types.js').ToolCall) => Promise<import('./types.js').ToolCall | {result: import('./types.js').ToolResult}>,
+ *   annotateShot?: (png: Buffer) => Promise<string | null>,
+ * }} opts
+ * @returns {Promise<{status: 'done'|'stopped'|'budget'|'failed', steps: number}>}
+ */
+export async function runAgent({
+  instruction,
+  provider,
+  executor,
+  emit: rawEmit,
+  signal,
+  requestApproval,
+  maxSteps = 50,
+  maxConsecutiveErrors = 3,
+  approvalTimeoutMs = APPROVAL_TIMEOUT_MS,
+  prepareCall = async (call) => call,
+  annotateShot = async () => null,
+}) {
+  const emit = (e) => rawEmit({ ...e, t: Date.now() });
+  const checkStop = () => { if (signal.aborted) throw new Stopped(); };
+  let steps = 0;
+
+  /** Run one call through gate, approval and executor. */
+  async function execute(call) {
+    const prepared = await prepareCall(call);
+    if (prepared && 'result' in prepared) return prepared.result;
+    const verdict = classify(prepared, executor.screen);
+    if (verdict.risk === 'deny') {
+      return { id: call.id, isError: true, text: `Denied by the Skydive safety gate: ${verdict.reason}.` };
+    }
+    if (verdict.risk === 'approve') {
+      emit({ type: 'approval_request', id: call.id, call: prepared, reason: verdict.reason });
+      const { approved, reason } = await awaitApproval(requestApproval, prepared, verdict.reason, signal, approvalTimeoutMs);
+      emit({ type: 'approval_result', id: call.id, approved });
+      if (!approved) return { id: call.id, isError: true, text: `Action ${reason} (${verdict.reason}). Do not retry it.` };
+      checkStop();
+    }
+    const out = await executor.perform(prepared);
+    const result = { id: call.id, ...out };
+    if (out.png && (prepared.name === 'screenshot')) {
+      const note = await annotateShot(out.png);
+      if (note) result.extraText = note;
+    }
+    return result;
+  }
+
+  try {
+    emit({ type: 'run_start', instruction });
+    checkStop();
+    const first = await executor.screenshot();
+    emit({ type: 'observe', png: first.png });
+    let step = await provider.start(instruction, first);
+    let consecutiveErrors = 0;
+
+    for (;;) {
+      checkStop();
+      if (step.text) emit({ type: 'plan', text: step.text });
+      if (step.done) {
+        emit({ type: 'done' });
+        return { status: 'done', steps };
+      }
+      if (steps >= maxSteps) {
+        emit({ type: 'budget', maxSteps });
+        return { status: 'budget', steps };
+      }
+      steps++;
+
+      const results = [];
+      let failed = false;
+      for (const call of step.calls) {
+        if (failed) {
+          results.push({ id: call.id, isError: true, text: NOT_EXECUTED });
+          continue;
+        }
+        checkStop();
+        emit({ type: 'action', call });
+        let result;
+        try {
+          result = await execute(call);
+        } catch (err) {
+          if (err instanceof Stopped) throw err;
+          emit({ type: 'recover', call, error: err.message });
+          result = { id: call.id, isError: true, text: `Error: ${err.message}` };
+        }
+        if (result.isError) failed = true;
+        results.push(result);
+      }
+
+      consecutiveErrors = failed ? consecutiveErrors + 1 : 0;
+      if (consecutiveErrors >= maxConsecutiveErrors) {
+        emit({ type: 'error', message: `${consecutiveErrors} consecutive steps failed; giving up` });
+        return { status: 'failed', steps };
+      }
+
+      checkStop();
+      const after = await executor.screenshot();
+      emit({ type: 'verify', png: after.png });
+      step = await provider.step(results);
+    }
+  } catch (err) {
+    if (err instanceof Stopped) {
+      emit({ type: 'stopped' });
+      return { status: 'stopped', steps };
+    }
+    emit({ type: 'error', message: err.message });
+    return { status: 'failed', steps };
+  }
+}
