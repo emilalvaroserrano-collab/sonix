@@ -87,7 +87,7 @@ const agentsOf = (...kinds) => Object.fromEntries(kinds.map((k) => [k, { descrip
 test('PLAN_SCHEMA describes tasks with id, agent kind, goal and dependsOn', () => {
   const item = PLAN_SCHEMA.properties.tasks.items;
   assert.deepEqual(item.required.sort(), ['agent', 'dependsOn', 'goal', 'id']);
-  assert.deepEqual(item.properties.agent.enum.sort(), ['browser_use', 'desktop', 'playwright', 'selenium']);
+  assert.deepEqual(item.properties.agent.enum.sort(), ['browser_use', 'desktop', 'midscene', 'playwright', 'selenium']);
 });
 
 test('planTasks calls complete with PLAN_SCHEMA and returns a valid plan', async () => {
@@ -370,4 +370,12 @@ test('runOptions receives the executor the task runs on', async () => {
   await run;
   assert.equal(seen.length, 2);
   assert.deepEqual(seen, made);
+});
+
+test('external agents are told their task id', async () => {
+  const ids = [];
+  const agent = { description: 'ext', run: async ({ taskId }) => { ids.push(taskId); return { status: 'done', summary: 'ok' }; } };
+  const { run } = harness({ tasks: [task('x1', 'browser_use')], agents: { browser_use: agent } });
+  await run;
+  assert.deepEqual(ids, ['x1']);
 });

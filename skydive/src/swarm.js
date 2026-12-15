@@ -10,7 +10,7 @@
 import { runAgent } from './loop.js';
 
 /** @type {import('./types.js').AgentKind[]} */
-export const AGENT_KINDS = ['desktop', 'playwright', 'selenium', 'browser_use'];
+export const AGENT_KINDS = ['desktop', 'playwright', 'selenium', 'browser_use', 'midscene'];
 export const MAX_TASKS = 8;
 
 export const PLAN_SCHEMA = {
@@ -205,7 +205,7 @@ export async function runSwarm({
     let executor;
     try {
       if (agent.run) {
-        const out = await agent.run({ goal, emit: taskEmit, signal: controller.signal });
+        const out = await agent.run({ goal, emit: taskEmit, signal: controller.signal, taskId: t.id });
         status = TASK_STATUSES.has(out?.status) ? out.status : 'failed';
         summary = out?.summary || lastPlan;
       } else {

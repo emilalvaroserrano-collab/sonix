@@ -41,7 +41,7 @@
  *   Element grounding from the executor itself (browser executors read the DOM instead of OCR).
  * @property {() => Promise<void>|void} [close]
  *
- * @typedef {'desktop'|'playwright'|'selenium'|'browser_use'} AgentKind
+ * @typedef {'desktop'|'playwright'|'selenium'|'browser_use'|'midscene'} AgentKind
  *
  * @typedef {{provider: string, model: string}} Engine
  *   A resolved model choice, e.g. {provider: 'openai', model: 'gpt-5'}. Written "openai:gpt-5".

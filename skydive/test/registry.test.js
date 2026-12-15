@@ -157,3 +157,16 @@ test('probeModels accepts Gemini-style "models/" ids and reports HTTP failures a
 test('probeModels skips Claude', async () => {
   assert.deepEqual(await probeModels({ engine: { provider: 'claude', model: DEFAULT_MODEL }, env: bare({ ANTHROPIC_API_KEY: 'k' }) }), { ok: true });
 });
+
+test('availableProviders names the key variable for each provider', () => {
+  const list = availableProviders(bare());
+  assert.deepEqual(list.map((p) => p.keyEnv), ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY']);
+});
+
+test('createProvider(claude) passes fallbacks:false through', async () => {
+  const requests = [];
+  const create = async (params) => { requests.push(params); return { content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn', stop_details: null }; };
+  const p = createProvider({ engine: 'claude', env: bare({ ANTHROPIC_API_KEY: 'k' }), fallbacks: false, anthropicClient: { beta: { messages: { create } } } });
+  await p.start('hello', shot);
+  assert.equal(requests[0].fallbacks, undefined);
+});

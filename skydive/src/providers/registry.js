@@ -54,9 +54,11 @@ const credentialHint = (name) => (name === 'claude'
   ? 'set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), or sign in with "ant auth login"'
   : `set ${PROVIDERS[name].keyEnv}`);
 
-/** @returns {{name: string, label: string, model: string, available: boolean}[]} */
+/** @returns {{name: string, label: string, model: string, keyEnv: string, available: boolean}[]} */
 export function availableProviders(env = process.env) {
-  return Object.entries(PROVIDERS).map(([name, p]) => ({ name, label: p.label, model: p.defaultModel, available: hasCredentials(name, env) }));
+  return Object.entries(PROVIDERS).map(([name, p]) => ({
+    name, label: p.label, model: p.defaultModel, keyEnv: p.keyEnv, available: hasCredentials(name, env),
+  }));
 }
 
 /**
@@ -88,10 +90,10 @@ const toEngine = (engine, env) => (typeof engine === 'string' || engine == null 
 /**
  * @param {{engine: import('../types.js').Engine|string, env?: object, effort?: string, system?: string,
  *          tools?: import('../types.js').ToolSpec[], onDelta?: (text: string) => void,
- *          fetchImpl?: typeof fetch, anthropicClient?: any}} opts
+ *          fetchImpl?: typeof fetch, anthropicClient?: any, fallbacks?: boolean}} opts
  * @returns {import('../types.js').Provider}
  */
-export function createProvider({ engine, env = process.env, effort, system, tools = [], onDelta, fetchImpl, anthropicClient }) {
+export function createProvider({ engine, env = process.env, effort, system, tools = [], onDelta, fetchImpl, anthropicClient, fallbacks }) {
   const { provider: name, model } = toEngine(engine, env);
   const spec = PROVIDERS[name];
   if (!spec) throw new EngineError(`unknown provider "${name}"`);
@@ -103,7 +105,7 @@ export function createProvider({ engine, env = process.env, effort, system, tool
       ...(env.ANTHROPIC_API_KEY ? { apiKey: env.ANTHROPIC_API_KEY } : {}),
       ...(baseURL ? { baseURL } : {}),
     });
-    return createClaudeProvider({ client, model, effort, system, extraTools: tools, onDelta });
+    return createClaudeProvider({ client, model, effort, system, extraTools: tools, onDelta, ...(fallbacks === undefined ? {} : { fallbacks }) });
   }
 
   return createOpenAICompatProvider({
