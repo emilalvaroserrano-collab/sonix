@@ -4,7 +4,7 @@
  *
  *   skydive [--display :99] [--port 8787] [--model claude-opus-5-5] [--effort high]
  *           [--max-steps 50] [--origin URL]... [--no-fallbacks]
- *           [--scripted steps.json] [--recording]
+ *           [--perception-url URL | --no-perception] [--scripted steps.json] [--recording]
  */
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -13,6 +13,7 @@ import { createClaudeProvider, DEFAULT_MODEL } from './providers/claude.js';
 import { createScriptedProvider } from './providers/scripted.js';
 import { createRecordingExecutor } from './executors/recording.js';
 import { createX11Executor } from './executors/x11.js';
+import { createPerceptionClient, createGrounding, GROUNDING_TOOLS } from './perception.js';
 
 const { values: opt } = parseArgs({
   options: {
@@ -23,6 +24,8 @@ const { values: opt } = parseArgs({
     'max-steps': { type: 'string', default: '50' },
     origin: { type: 'string', multiple: true },
     'no-fallbacks': { type: 'boolean', default: false },
+    'perception-url': { type: 'string', default: process.env.SKYDIVE_PERCEPTION_URL ?? 'http://127.0.0.1:8788' },
+    'no-perception': { type: 'boolean', default: false },
     scripted: { type: 'string' },
     recording: { type: 'boolean', default: false },
     help: { type: 'boolean', default: false },
@@ -39,6 +42,8 @@ if (opt.help) {
   --max-steps N       step budget per run (default 50)
   --origin URL        allowed browser origin (repeatable; default the Vite console)
   --no-fallbacks      disable server-side refusal fallbacks
+  --perception-url U  local perception service (default http://127.0.0.1:8788)
+  --no-perception     run on screenshots alone
   --scripted FILE     replay scripted steps instead of calling Claude
   --recording         record actions instead of touching a display`);
   process.exit(0);
@@ -47,6 +52,21 @@ if (opt.help) {
 const executor = opt.recording
   ? createRecordingExecutor({ screen: { width: 1280, height: 800 } })
   : await createX11Executor({ display: opt.display });
+
+async function probePerception() {
+  if (opt['no-perception']) return null;
+  const url = opt['perception-url'];
+  try {
+    const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) });
+    if (res.ok) return { url, ...(await res.json()) };
+  } catch { /* reported below */ }
+  console.warn(`[skydive] perception service not reachable at ${url}; running on screenshots alone`);
+  return null;
+}
+const perceptionInfo = await probePerception();
+const grounding = perceptionInfo
+  ? createGrounding({ perception: createPerceptionClient({ url: perceptionInfo.url }), executor })
+  : null;
 
 let makeProvider;
 if (opt.scripted) {
@@ -58,7 +78,10 @@ if (opt.scripted) {
   let client;
   makeProvider = () => {
     client ??= new Anthropic();
-    return createClaudeProvider({ client, model: opt.model, effort: opt.effort, fallbacks: !opt['no-fallbacks'] });
+    return createClaudeProvider({
+      client, model: opt.model, effort: opt.effort, fallbacks: !opt['no-fallbacks'],
+      extraTools: grounding ? GROUNDING_TOOLS : [],
+    });
   };
 }
 
@@ -66,12 +89,14 @@ const service = createService({
   makeProvider,
   executor,
   maxSteps: Number(opt['max-steps']),
+  runOptions: (ctx) => (grounding ? grounding(ctx) : {}),
   ...(opt.origin?.length ? { allowedOrigins: opt.origin } : {}),
   health: () => ({
     executor: opt.recording ? 'recording' : 'x11',
     display: opt.recording ? null : opt.display,
     provider: opt.scripted ? 'scripted' : 'claude',
     model: opt.scripted ? null : opt.model,
+    perception: perceptionInfo ? { url: perceptionInfo.url, detector: perceptionInfo.detector } : null,
   }),
 });
 

@@ -8,8 +8,9 @@
  * @typedef {{id: string, text?: string, png?: Buffer, isError?: boolean, extraText?: string}} ToolResult
  *   Outcome of one ToolCall, returned to the provider in call order.
  *
- * @typedef {{png: Buffer, width: number, height: number}} Shot
- *   A screenshot in model space (already downscaled to the model's limits).
+ * @typedef {{png: Buffer, width: number, height: number, note?: string}} Shot
+ *   A screenshot in model space (already downscaled to the model's limits); `note` is
+ *   optional text sent with it (the detected-elements list).
  *
  * @typedef {{calls: ToolCall[], text: string, done: boolean}} Step
  *   One model turn: narration text plus the actions to run.

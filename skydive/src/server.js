@@ -49,7 +49,7 @@ function readJson(req) {
  *   allowedOrigins?: string[],
  *   approvalTimeoutMs?: number,
  *   maxSteps?: number,
- *   runOptions?: () => object,
+ *   runOptions?: (ctx: {emit: (e: object) => void, signal: AbortSignal}) => object,
  *   tryFastPath?: (ctx: {instruction: string, emit: (e: object) => void, signal: AbortSignal,
  *                  requestApproval: (call: object, reason: string) => Promise<boolean>}) => Promise<boolean>,
  *   health?: () => object,
@@ -118,7 +118,7 @@ export function createService({
         requestApproval,
         ...(approvalTimeoutMs ? { approvalTimeoutMs } : {}),
         ...(maxSteps ? { maxSteps } : {}),
-        ...runOptions(),
+        ...runOptions({ emit, signal: controller.signal }),
       });
       return 'agent';
     };

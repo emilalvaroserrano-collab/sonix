@@ -94,7 +94,9 @@ export function createClaudeProvider({
 
   return {
     async start(instruction, shot) {
-      messages.push({ role: 'user', content: [{ type: 'text', text: instruction }, image(shot.png)] });
+      const content = [{ type: 'text', text: instruction }, image(shot.png)];
+      if (shot.note) content.push({ type: 'text', text: shot.note });
+      messages.push({ role: 'user', content });
       return send();
     },
     async step(results) {

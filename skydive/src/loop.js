@@ -48,7 +48,7 @@ function awaitApproval(requestApproval, call, reason, signal, timeoutMs) {
  *   maxConsecutiveErrors?: number,
  *   approvalTimeoutMs?: number,
  *   prepareCall?: (call: import('./types.js').ToolCall) => Promise<import('./types.js').ToolCall | {result: import('./types.js').ToolResult}>,
- *   annotateShot?: (png: Buffer) => Promise<string | null>,
+ *   annotateShot?: (png: Buffer, opts: {forModel: boolean}) => Promise<{note: string, elements: object[]} | null>,
  * }} opts
  * @returns {Promise<{status: 'done'|'stopped'|'budget'|'failed', steps: number}>}
  */
@@ -86,9 +86,9 @@ export async function runAgent({
     }
     const out = await executor.perform(prepared);
     const result = { id: call.id, ...out };
-    if (out.png && (prepared.name === 'screenshot')) {
-      const note = await annotateShot(out.png);
-      if (note) result.extraText = note;
+    if (out.png && prepared.name === 'screenshot') {
+      const ann = await annotateShot(out.png, { forModel: true });
+      if (ann?.note) result.extraText = ann.note;
     }
     return result;
   }
@@ -97,8 +97,9 @@ export async function runAgent({
     emit({ type: 'run_start', instruction });
     checkStop();
     const first = await executor.screenshot();
-    emit({ type: 'observe', png: first.png });
-    let step = await provider.start(instruction, first);
+    const firstAnn = await annotateShot(first.png, { forModel: true });
+    emit({ type: 'observe', png: first.png, ...(firstAnn ? { elements: firstAnn.elements } : {}) });
+    let step = await provider.start(instruction, firstAnn ? { ...first, note: firstAnn.note } : first);
     let consecutiveErrors = 0;
 
     for (;;) {
@@ -143,7 +144,8 @@ export async function runAgent({
 
       checkStop();
       const after = await executor.screenshot();
-      emit({ type: 'verify', png: after.png });
+      const afterAnn = await annotateShot(after.png, { forModel: false });
+      emit({ type: 'verify', png: after.png, ...(afterAnn ? { elements: afterAnn.elements } : {}) });
       step = await provider.step(results);
     }
   } catch (err) {

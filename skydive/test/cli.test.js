@@ -19,7 +19,7 @@ async function startCli(args) {
 }
 
 test('cli serves a scripted run on a recording executor', async () => {
-  const { proc, base } = await startCli(['--recording', '--scripted', SCRIPT, '--port', '0']);
+  const { proc, base } = await startCli(['--recording', '--scripted', SCRIPT, '--port', '0', '--no-perception']);
   try {
     const health = await (await fetch(`${base}/health`)).json();
     assert.equal(health.ok, true);
@@ -37,4 +37,15 @@ test('cli rejects unknown flags', async () => {
   const proc = spawn(process.execPath, [CLI, '--bogus'], { stdio: ['ignore', 'pipe', 'pipe'] });
   const [code] = await once(proc, 'exit');
   assert.notEqual(code, 0);
+});
+
+test('cli reports perception as off when the service is unreachable', async () => {
+  const { proc, base } = await startCli(['--recording', '--scripted', SCRIPT, '--port', '0', '--perception-url', 'http://127.0.0.1:1']);
+  try {
+    const health = await (await fetch(`${base}/health`)).json();
+    assert.equal(health.perception, null);
+  } finally {
+    proc.kill('SIGTERM');
+    await once(proc, 'exit');
+  }
 });
