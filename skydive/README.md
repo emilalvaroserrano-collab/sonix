@@ -54,6 +54,11 @@ sudo apt-get install xvfb imagemagick xterm libx11-6 libxtst6
    ```bash
    cd web && npm install && npm run dev               # http://localhost:3000
    ```
+   Then open the link the service printed at start, `http://localhost:3000/#token=…`. The token
+   proves the page is yours: without it the console can't start, steer, approve, stop or watch a
+   run. A page that one of the agents opens in its own browser never has it, so an agent can't
+   press **Allow** on its own approval. It's a new random token on every start; set
+   `SKYDIVE_TOKEN` to keep one.
 
 Type an instruction, for example "Open a terminal and print the date", and press **Run**. To watch
 the sandbox display yourself, run `x11vnc -display :99` and connect a VNC viewer.
@@ -179,8 +184,11 @@ unusual model name, set the family with `SKYDIVE_MIDSCENE_MODEL_FAMILY` (for exa
   back to `import` where MIT-SHM is unavailable.
 - **Settle, don't sleep.** After each batch of actions, the desktop agent waits until two
   consecutive frames are unchanged, or 1.5 s, before it takes the verifying screenshot.
-- **Stale actions are refused.** If the screen changed since the model's last screenshot, a batch
-  with coordinates does not run. The model is asked to look again.
+- **Stale actions are refused.** If the screen changed since the last screenshot the model was
+  sent, a batch with coordinates or element ids does not run, and the model is asked to look again.
+  The screenshot the service takes after each batch for the console doesn't count, because the
+  model never sees it. On a screen that never holds still (a video or an animation), after three
+  refused batches in a row the next one runs without the check, and the log says so.
 - **No duplicate images.** A screenshot identical to the last one the model saw is sent as text.
 - **Steer.** While a run is active, the console's Run button becomes **Steer**. Your note goes to
   the agents before their next model call (`POST /steer`).

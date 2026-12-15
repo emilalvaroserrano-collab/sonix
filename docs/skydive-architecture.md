@@ -111,7 +111,7 @@ real-time techniques. What the code does today:
 | 22 | Dynamic model routing | Partly: `auto` picks a provider with a key, and requests retry with backoff. Failover to another provider mid-run is not built. |
 | 23 | Predictive UI state verification | Built: after an instant `type … into …`, OCR must show the text. |
 | 24 | Action sequence batching | Have: Claude batches; OpenAI-compatible providers use parallel tool calls. |
-| 25 | Stale-action cancellation | Built: a coordinate batch is refused when the screen changed since the model's screenshot. |
+| 25 | Stale-action cancellation | Built: a batch with coordinates or element ids is refused when the screen changed since the last screenshot the model was sent. After three refusals in a row, the next batch runs unchecked so that a moving screen can't trap the agent. |
 | 26 | Context window compression | Built for the OpenAI-compatible providers (older screenshots become text). Claude stays append-only. |
 | 27 | Latest-frame prioritization | Built: the watcher keeps only the newest frame. |
 | 28 | Zero-blocking event queues | Built: a console more than 8 MiB behind is disconnected. |
@@ -123,7 +123,11 @@ real-time techniques. What the code does today:
 ## HTTP interface
 
 The service listens on `127.0.0.1:8787`. A request whose `Host` is not that address, or whose
-`Origin` is not allowed, gets `403`.
+`Origin` is not allowed, gets `403`. Every route except `/health` and `OPTIONS` also needs the
+per-launch access token, sent as `x-skydive-token` or as `?token=` (which `EventSource` and `<img>`
+need), and answers `401` without it. The CLI prints the console link that carries the token. Agent
+browsers start with fresh profiles and never see it, so a page an agent opens can't approve, steer,
+stop or watch a run. `/health` reports `tokenOk` for the token it was sent.
 
 | Route | Answer |
 |---|---|
@@ -161,6 +165,7 @@ task also carry `agent` and `taskId`.
 | `stale` | | The screen changed since the model's screenshot, so the batch was refused. |
 | `escalate` | `effort` | Effort was raised after a failed step. |
 | `denied` | `call`, `reason` | Midscene: the safety gate refused an action. |
+| `swarm_planning` | | The main engine is planning the swarm. Stop works from here on. |
 | `swarm_plan` | `tasks` | The swarm's tasks. |
 | `task_start` | `taskId`, `agent`, `goal` | A swarm task started. |
 | `task_end` | `taskId`, `agent`, `status`, `summary` | A swarm task ended: `done`, `failed`, `budget`, `stopped` or `skipped`. |
