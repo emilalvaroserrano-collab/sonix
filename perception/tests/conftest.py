@@ -35,3 +35,14 @@ def to_png(arr):
 @pytest.fixture
 def renderer():
     return render
+
+
+# Measurements tests want shown but not asserted (e.g. INT8 speedup); printed after the run.
+REPORT: list[str] = []
+
+
+def pytest_terminal_summary(terminalreporter):
+    if REPORT:
+        terminalreporter.section("perception measurements")
+        for line in REPORT:
+            terminalreporter.write_line(line)

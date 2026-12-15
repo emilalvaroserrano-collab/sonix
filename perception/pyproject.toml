@@ -12,7 +12,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+# onnx: onnxruntime.quantization needs it (scripts/quantize_int8.py and its tests); not a runtime dependency.
+dev = ["pytest>=8", "onnx"]
 # AGPL-3.0: only needed to export or fine-tune YOLO26 weights, never at runtime.
 export = ["ultralytics>=8.4", "onnx", "onnxslim"]
 
