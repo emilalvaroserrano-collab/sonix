@@ -63,8 +63,10 @@ Arabic (`ar`), Bulgarian (`bg`), Croatian (`hr`), Czech (`cs`), Danish (`da`), D
 ## Sonix Skydive
 
 This fork adds **Sonix Skydive**, an agent that uses a computer the way a person does. You give it
-an instruction, and it looks at the screen, plans with Claude, moves the mouse and types, then
-checks the result. It asks you before anything risky. Supertonic reads each step aloud. The web
+an instruction, and it looks at the screen, plans with the cloud model you choose (Claude, OpenAI,
+Grok, OpenRouter or Gemini), moves the mouse and types, then checks the result. In swarm mode it
+splits the work across parallel agents (desktop, Playwright, Selenium, browser-use and Midscene),
+each with its own model. It asks you before anything risky. Supertonic reads each step aloud. The web
 demo in [`web/`](web/) is now the Skydive console, and the original text-to-speech demo is in its
 voice lab.
 

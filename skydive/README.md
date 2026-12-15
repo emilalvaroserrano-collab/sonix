@@ -4,15 +4,19 @@ Sonix Skydive is an agent that uses a computer the way a person does. You tell i
 language. It looks at the screen, decides on the next step, moves the mouse and types, then checks
 the result. It keeps going until the job is done, and it asks you first before doing anything risky.
 
-Claude does the reasoning, through its computer use tool. A local perception service reads the screen with OCR, so the agent can find things by their text
+A cloud model of your choice does the reasoning: Claude, OpenAI, Grok, OpenRouter or Gemini. In
+swarm mode, the main engine splits an instruction into tasks and several agents work on them at
+once, each with its own engine: the desktop agent, Playwright, Selenium, browser-use and Midscene.
+A local perception service reads the screen with OCR, so the agent can find things by their text
 and simple commands can run without a model call. Supertonic, the text-to-speech engine in this
 repository, can read each step aloud.
 
 ```
  web/ console ──HTTP + SSE──▶ skydive/ service ──XTEST──▶ X display (Xvfb :99 by default)
   (browser)                     │  loop, safety gate,          ▲
-                                │  approvals                   │ screenshots
-                                ├──▶ Claude (computer use)     │
+                                │  approvals, swarm            │ screenshots (MIT-SHM)
+                                ├──▶ main engine: Claude | OpenAI | Grok | OpenRouter | Gemini
+                                ├──▶ swarm agents: desktop, Playwright, Selenium, browser-use, Midscene
                                 └──▶ perception/ (OCR + YOLO26, 127.0.0.1:8788)
 ```
 
@@ -28,8 +32,10 @@ You need Linux with X11 (or Xvfb), Node 22 or newer, Python 3.10 or newer with `
 sudo apt-get install xvfb imagemagick xterm libx11-6 libxtst6
 ```
 
-1. **Sign in to the Claude API.** Run `ant auth login`, or set `ANTHROPIC_API_KEY`. The service
-   reads your credentials on the machine it runs on. The browser never sees them.
+1. **Give the service a model key.** For Claude, run `ant auth login` or set `ANTHROPIC_API_KEY`.
+   For the others, set `OPENAI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`
+   (see [Engines](#engines)). The service reads keys on the machine it runs on. The browser never
+   sees them.
 2. **Start a private display** for the agent, with a terminal on it:
    ```bash
    cd skydive && ./sandbox.sh          # Xvfb on :99, 1280x800
@@ -62,16 +68,127 @@ npm start -- --recording --scripted demo/click-and-type.json
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--engine E` | `auto` | Main engine: `auto`, a provider (`claude`, `openai`, `grok`, `openrouter`, `gemini`) or `provider:model`. |
+| `--agent KIND=E` | the main engine | Engine for one swarm agent (repeatable), e.g. `--agent playwright=gemini`. |
+| `--config FILE` | | JSON settings file; see [Swarm](#swarm). Flags override it. |
+| `--max-parallel N` | `3` | Swarm tasks that may run at the same time (1 to 8). |
+| `--allow-browser-use` | off | Enable the browser-use agent. Read [its safety note](#browser-use) first. |
+| `--headed` | off | Show the swarm's browser windows instead of running them headless. |
 | `--display :N` | `:99` | The X display to drive. Any display other than the sandbox's must be named explicitly. |
 | `--port N` | `8787` | HTTP port. The service binds `127.0.0.1` only. |
-| `--model ID` | `claude-opus-5-5` | Claude model. |
+| `--model ID` | | Shorthand for `--engine claude:ID`. |
 | `--effort LEVEL` | `high` | `low`, `medium`, `high`, `xhigh` or `max`. |
 | `--max-steps N` | `50` | Step budget per run. |
 | `--origin URL` | the Vite dev server | Browser origin allowed to call the service (repeatable). |
-| `--no-fallbacks` | | Turn off server-side refusal fallbacks (on by default). |
+| `--no-fallbacks` | | Turn off Claude's server-side refusal fallbacks (on by default). |
 | `--perception-url U` / `--no-perception` | `http://127.0.0.1:8788` | Where to find perception, or run on screenshots alone. |
-| `--scripted FILE` | | Replay scripted model steps instead of calling Claude. |
+| `--scripted FILE` | | Replay scripted model steps instead of calling a model. |
 | `--recording` | | Record actions instead of touching a display. |
+
+## Engines
+
+| Provider | Key variable | Default model | How it acts |
+|---|---|---|---|
+| `claude` | `ANTHROPIC_API_KEY` or `ant auth login` | `claude-opus-5-5` | Claude's native computer use tool |
+| `openai` | `OPENAI_API_KEY` | `gpt-5` | one `computer` function, strict schema |
+| `grok` | `XAI_API_KEY` | `grok-4` | the same function, OpenAI-compatible API |
+| `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-5` | the same function, OpenAI-compatible API |
+| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-pro` | the same function, Gemini's OpenAI-compatible API |
+
+- **`auto`** picks the first provider with a key, in the order claude, openai, gemini, grok,
+  openrouter.
+- **Per-run choice.** The console's engine picker chooses per run. Providers without a key are
+  greyed out and name the variable to set.
+- **Model names are checked at startup.** The service warns when a provider does not list the
+  configured model. The non-Claude defaults could not be checked when this was written, so set the
+  model you want with `provider:model`.
+- **Other base URLs.** `SKYDIVE_<PROVIDER>_BASE_URL` points a provider at another
+  OpenAI-compatible endpoint, such as a gateway or a local server.
+
+Every provider gets the same tools, history and safety gate. The OpenAI-compatible providers keep
+the last few screenshots in full and replace older ones with text, so long runs stay inside the
+context window. Claude's history stays append-only, and its prompt prefix is cached.
+
+## Swarm
+
+Tick **Swarm** in the console, or send `{"mode": "swarm"}` to `POST /run`. The main engine splits
+the instruction into at most 8 tasks with dependencies. Tasks whose dependencies are done run in
+parallel, up to `--max-parallel`. When all tasks are done, the main engine writes a report.
+
+| Agent | What it drives | Needs |
+|---|---|---|
+| `desktop` | the X display, through the computer-use loop | always available; one desktop task at a time |
+| `playwright` | a fresh headless Chromium per task, with page-element grounding | Playwright |
+| `selenium` | a fresh headless Chrome per task, through WebDriver | a matching chromedriver: `scripts/fetch-chromedriver.sh` |
+| `browser_use` | the browser-use library in its own browser | `--allow-browser-use` and a Python venv; see below |
+| `midscene` | Midscene's vision-driven agent in its own Chromium | the optional `@midscene/web` package and a non-Claude vision model |
+
+- **Separate engines.** Each agent can use its own engine. Set one with `--agent kind=engine` or in
+  a config file:
+
+  ```json
+  {
+    "engine": "claude",
+    "maxParallel": 3,
+    "agents": {
+      "playwright": { "engine": "openai:gpt-5" },
+      "selenium": { "engine": "gemini" },
+      "midscene": { "engine": "openrouter:qwen/qwen3-vl" }
+    }
+  }
+  ```
+
+- **Browser agents.** Playwright and Selenium tasks get a list of the page's interactive elements
+  with every screenshot. They can click one by its id (`click_element`), and they can `navigate`
+  (http and https only) and `go_back`.
+- **Results and approvals.** A task's summary is passed to the tasks that depend on it. Approvals
+  from parallel tasks queue in the console, each labelled with its agent and task.
+- **Stop.** Stop ends every task, and the swarm closes the browsers it opened.
+
+### browser-use
+
+browser-use 1.0 works by having the model write Python code that runs on this computer. The safety
+gate judges mouse and keyboard actions, so it cannot judge that code. browser-use is therefore off
+unless you start the service with `--allow-browser-use`. Even then, each browser-use task asks you
+first, in the console, before it starts. Run it only on a machine where that is acceptable.
+Install it with:
+
+```bash
+cd skydive && python3 -m venv .cache/bu-venv && .cache/bu-venv/bin/pip install -r native/requirements-browser-use.txt
+```
+
+### Midscene
+
+[Midscene](https://github.com/web-infra-dev/midscene) (MIT) locates elements from screenshots alone,
+with a vision model. Install it with `npm install` (it is an optional dependency). Midscene has no
+Claude model family, so it needs another provider. If your main engine is Claude, the agent uses
+the first other provider that has a key. If no other provider has a key, the agent is left out.
+
+Each of its actions passes the safety gate:
+- typing and key presses are classified like any other action;
+- navigation is limited to http and https;
+- file-chooser uploads are refused.
+
+Midscene's pointer actions use its own coordinates, so the gate cannot check their bounds. For an
+unusual model name, set the family with `SKYDIVE_MIDSCENE_MODEL_FAMILY` (for example `qwen3-vl`).
+
+## Real-time engine
+
+- **Fast screenshots.** On X11 the injector captures through MIT-SHM. That takes about 11 ms at
+  1280x800 on the build machine, against about 73 ms for ImageMagick `import`. The service falls
+  back to `import` where MIT-SHM is unavailable.
+- **Settle, don't sleep.** After each batch of actions, the desktop agent waits until two
+  consecutive frames are unchanged, or 1.5 s, before it takes the verifying screenshot.
+- **Stale actions are refused.** If the screen changed since the model's last screenshot, a batch
+  with coordinates does not run. The model is asked to look again.
+- **No duplicate images.** A screenshot identical to the last one the model saw is sent as text.
+- **Steer.** While a run is active, the console's Run button becomes **Steer**. Your note goes to
+  the agents before their next model call (`POST /steer`).
+- **Live text.** Model text streams into the log as it is written.
+- **Effort rises after a failed step.** After a failed step, the effort setting goes up one level,
+  on providers that support it.
+- **Slow consoles are disconnected.** A console that falls 8 MiB behind on events is disconnected,
+  so it never slows the agent down.
 
 ## Instant commands
 
@@ -81,6 +198,11 @@ target on screen is unambiguous:
 - `click Save`, `double-click report.txt`, `right-click Desktop`
 - `type "hello world" into Search` (or `type "…"` to type at the cursor)
 - `press enter`, `press ctrl+s`, `press page down`
+- shortcuts on their own: `save`, `copy`, `paste`, `undo`, `redo`, `select all`, `find`,
+  `new tab`, `close tab`
+
+After `type "…" into …`, the text must show up in the next OCR read of the screen, or the
+command ends with "typed text not visible".
 
 A command runs locally only when exactly one on-screen text matches the target exactly. Anything
 else goes to Claude: an ambiguous or partial match, a target that isn't visible, or any other
@@ -136,10 +258,22 @@ distribute a model you exported or trained.
 ## Tests
 
 ```bash
-cd skydive && npm test                 # unit and integration tests; the X11 tests need Xvfb
-cd perception && .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest   # OCR, diff, detector, server
-cd web && npm run test:e2e             # console in Chromium against a scripted service
+cd skydive && npm test                 # unit, integration and swarm end-to-end; X11 and swarm tests need Xvfb
+cd perception && .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest   # OCR, diff, detector, INT8, server
+cd web && npm run test:e2e             # console in Chromium against the real service
 ```
+
+No test calls a real model. The providers, the swarm and the console are tested against local
+fake OpenAI-compatible servers. `test/swarm-e2e.test.js` runs the real service with three tasks:
+a Playwright task and a Selenium task against a local site, and a desktop task on Xvfb. It checks
+that:
+- the two browser tasks overlap in time;
+- each page shows its typed text;
+- the report arrives;
+- Stop leaves no browser running.
+
+Some tests skip, and say why, when an optional piece is missing: Midscene, chromedriver or the
+browser-use venv.
 
 `npm run test:e2e` needs Playwright and Chromium. Playwright is not a dependency of `web/`, so
 install it without saving it: `cd web && npm i --no-save playwright && npx playwright install chromium`.
@@ -148,13 +282,26 @@ install it without saving it: `cd web && npm i --no-save playwright && npx playw
 
 These parts are built and unit-tested, but have not been run end to end:
 
-- **Live Claude calls.** The Claude provider is tested against recorded request and response
-  shapes. The build environment had no API key, so no run used the real API.
+- **Live model calls, for every provider.** The build environment had no API keys. The OpenAI, xAI
+  and OpenRouter hosts were also blocked from it. Every provider is tested against recorded or fake
+  request and response shapes only.
+  - Untested: whether Gemini's OpenAI-compatible endpoint accepts the nullable union types in the
+    `computer` schema.
+  - Untested: whether Grok, OpenRouter and Gemini accept screenshots in the shape that is sent.
+  - The non-Claude default model names are unverified.
+- **browser-use with real providers.** Only its OpenAI chat-completions path ran, against a fake
+  server.
+- **Midscene with real vision models.** Only the gpt-5 family's reply format was faked.
+- **GPU acceleration.** CUDA, DirectML and CoreML were never run. There is no GPU in the build
+  environment.
 - **A real desktop.** All X11 tests ran on Xvfb. A full desktop session with a window manager
   should behave the same through XTEST, but nobody has tried one.
 - **Narration with the real voice.** Narration uses the Supertonic web demo, which needs the ONNX
   models in `assets/`. They were not present in the build environment, so narration has only been
   checked to do nothing when the models are missing.
-- **A UI-trained YOLO26.** Only the stock weights have been exported and run.
+- **A UI-trained YOLO26.** Only the stock weights have been exported and run. INT8 quantization
+  (`perception/scripts/quantize_int8.py`) matched FP32 on synthetic screens and cut the model from
+  9.9 MB to 3.2 MB. It was only about 1.1x faster on the shared 4-core build CPU, and 1.4x on one
+  thread.
 
 Wayland sessions are not supported. XTEST input and `import` screenshots need X11.
