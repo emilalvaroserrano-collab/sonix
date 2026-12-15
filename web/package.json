@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:e2e": "node --test test/console.e2e.mjs"
+    "test:e2e": "node --test --test-concurrency=1 test/console.e2e.mjs test/console-swarm.e2e.mjs"
   },
   "keywords": [
     "agent",

@@ -129,6 +129,26 @@ body {
 .command-actions .stop:not(:disabled) { background: var(--jump); border-color: var(--jump); color: #FFFFFF; }
 .command-actions .mic[aria-pressed="true"] { background: var(--ink); color: var(--cloud); }
 
+.command-options {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    align-items: center;
+    color: var(--slate);
+}
+.command-options label { display: inline-flex; gap: 8px; align-items: center; }
+.command-options select {
+    font: inherit;
+    min-height: 36px;
+    padding: 0 8px;
+    border: 2px solid var(--ink);
+    border-radius: 6px;
+    background: var(--cloud);
+    color: var(--ink);
+}
+.swarm-field[data-available="false"] { opacity: 0.5; }
+
 /* The loop: five stages on one track; the lit stage is what the agent is doing right now. */
 .loop {
     list-style: none;
@@ -288,6 +308,50 @@ body {
 .ev-approval_request, .ev-failed, .ev-error { color: var(--jump); }
 .ev-run_start { border-left: 4px solid var(--canopy); }
 .ev-done, .ev-stopped, .ev-budget { border-left: 4px solid var(--ink); }
+.ev-live { color: var(--slate); font-style: italic; }
+.ev-steer { border-left: 4px solid var(--horizon); }
+.ev-swarm_plan, .ev-task_start { border-left: 4px solid var(--canopy); }
+.ev-task_end { border-left: 4px solid var(--horizon); }
+.ev-swarm_report { border-left: 4px solid var(--ink); font-weight: 600; }
+
+/* One tag per agent lane, so parallel work reads as separate threads. */
+.lane-tag {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--sky);
+    color: var(--ink);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.lanes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.lanes button {
+    font: 600 0.85rem var(--text);
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 16px;
+    border: 2px solid var(--ink);
+    background: var(--cloud);
+    color: var(--ink);
+    cursor: pointer;
+}
+.lanes button[aria-pressed="true"] { background: var(--ink); color: var(--cloud); }
+
+.report {
+    margin-bottom: 10px;
+    padding: 12px 14px;
+    border-radius: 6px;
+    background: var(--cloud);
+    border-left: 4px solid var(--canopy);
+}
+.report h3 { font-size: 1rem; margin-bottom: 4px; }
+.report p { white-space: pre-wrap; }
 
 .voice-lab {
     max-width: 1400px;

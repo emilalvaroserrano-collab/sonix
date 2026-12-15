@@ -8,8 +8,13 @@ import { speak } from './tts.js';
 
 const STAGE_DWELL_MS = 180; // each lit stage stays visible at least this long, so fast loops stay readable
 const END_EVENTS = new Set(['done', 'stopped', 'budget', 'error']);
-const EVENT_TYPES = ['run_start', 'fastpath', 'observe', 'plan', 'action', 'approval_request', 'approval_result',
-    'result', 'recover', 'verify', 'done', 'stopped', 'budget', 'error'];
+const EVENT_TYPES = ['run_start', 'fastpath', 'observe', 'plan', 'plan_delta', 'action', 'approval_request', 'approval_result',
+    'result', 'recover', 'verify', 'done', 'stopped', 'budget', 'error', 'steer', 'stale', 'escalate', 'denied',
+    'swarm_plan', 'task_start', 'task_end', 'swarm_report'];
+const AGENT_LABELS = { desktop: 'Desktop', playwright: 'Playwright', selenium: 'Selenium', browser_use: 'browser-use', midscene: 'Midscene' };
+
+/** Approvals from swarm tasks are keyed by task, matching the service. */
+const approvalKey = (ev) => (ev.taskId ? `${ev.taskId}/${ev.id}` : ev.id);
 
 const $ = (id) => document.getElementById(id);
 
@@ -21,8 +26,13 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
         overlay: $('overlay'), showBoxes: $('showBoxes'), narrate: $('narrate'), log: $('log'),
         approval: $('approval'), approvalText: $('approvalText'), approvalReason: $('approvalReason'),
         approve: $('approveBtn'), deny: $('denyBtn'),
+        engine: $('engine'), engineField: $('engineField'), swarm: $('swarmMode'), swarmField: $('swarmField'),
+        lanes: $('lanes'), report: $('report'), reportText: $('reportText'),
     };
-    const state = { connected: false, running: false, pendingApproval: null, elements: [], screen: null };
+    const state = {
+        connected: false, running: false, swarmRun: false, approvals: [], elements: [], screen: null,
+        lane: 'all', live: new Map(), providersShown: '',
+    };
 
     // ---- status and controls -------------------------------------------------------------------
     function setStatus(text, kind) {
@@ -30,8 +40,40 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
         ui.status.dataset.kind = kind;
     }
     function syncControls() {
-        ui.run.disabled = !state.connected || state.running;
+        // While a run is active, the instruction box steers it instead of starting another.
+        ui.run.disabled = !state.connected;
+        ui.run.textContent = state.running ? 'Steer' : 'Run';
+        ui.run.title = state.running ? 'Send this note to the running agents' : '';
         ui.stop.disabled = !state.connected || !state.running;
+        ui.engine.disabled = state.running;
+        ui.swarm.disabled = state.running || ui.swarmField.dataset.available !== 'true';
+    }
+
+    /** Fill the engine picker once per distinct provider list. */
+    function showEngines(h) {
+        const providers = Array.isArray(h.providers) ? h.providers : [];
+        ui.engineField.hidden = providers.length === 0;
+        const signature = JSON.stringify([h.engine, providers]);
+        if (signature === state.providersShown) return;
+        state.providersShown = signature;
+        const chosen = ui.engine.value;
+        ui.engine.replaceChildren();
+        const auto = document.createElement('option');
+        auto.value = '';
+        auto.textContent = h.engine ? `Default (${h.engine})` : 'Default (no engine has a key)';
+        ui.engine.append(auto);
+        for (const p of providers) {
+            const o = document.createElement('option');
+            o.value = p.name;
+            o.textContent = p.available ? `${p.label} (${p.model})` : `${p.label}: needs ${p.keyEnv}`;
+            o.disabled = !p.available;
+            if (!p.available) o.title = `Set ${p.keyEnv} in the service's environment to use ${p.label}.`;
+            ui.engine.append(o);
+        }
+        if ([...ui.engine.options].some((o) => o.value === chosen && !o.disabled)) ui.engine.value = chosen;
+        ui.swarmField.dataset.available = String(Boolean(h.swarm));
+        ui.swarmField.title = h.swarm ? 'Split the instruction across parallel agents' : 'Swarm mode is not available in this service';
+        for (const a of h.agents ?? []) ensureLane(a.kind);
     }
 
     async function refreshHealth() {
@@ -45,7 +87,8 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
             }
             state.running = Boolean(h.running);
             const target = h.executor === 'recording' ? 'dry run (actions are recorded, not performed)' : `display ${h.display}`;
-            const brain = h.provider === 'scripted' ? 'scripted steps' : `Claude ${h.model}`;
+            const brain = h.provider === 'scripted' ? 'scripted steps' : h.engine ? `engine ${h.engine}` : 'no engine (set an API key)';
+            showEngines(h);
             const eyes = h.perception ? 'local OCR on' : 'screenshots only';
             setStatus(`Connected: ${target}, ${brain}, ${eyes}.`, 'ok');
         } catch {
@@ -129,9 +172,18 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
             case 'run_start': return ev.mode === 'fast'
                 ? `Instant command, running locally: ${ev.instruction}`
                 : `Run started: ${ev.instruction}`;
-            case 'fastpath': return `Sending to Claude (${ev.reason}).`;
+            case 'fastpath': return `Sending to the engine (${ev.reason}).`;
             case 'observe': return ev.elements?.length ? `Looked at the screen and found ${ev.elements.length} elements.` : 'Looked at the screen.';
             case 'plan': return ev.text;
+            case 'plan_delta': return '';
+            case 'steer': return `You steered: ${ev.text}`;
+            case 'stale': return 'The screen changed before acting; taking a fresh look.';
+            case 'escalate': return `Thinking harder after a failed step (effort ${ev.effort}).`;
+            case 'denied': return `Blocked by the safety gate: ${describeCall(ev.call)}${ev.reason ? ` (${ev.reason})` : ''}.`;
+            case 'swarm_plan': return `Swarm plan: ${ev.tasks.map((t) => `${t.id} on ${AGENT_LABELS[t.agent] ?? t.agent}${t.dependsOn?.length ? ` after ${t.dependsOn.join(', ')}` : ''}`).join('; ')}.`;
+            case 'task_start': return `Started: ${ev.goal}`;
+            case 'task_end': return `Finished (${ev.status}): ${ev.summary}`;
+            case 'swarm_report': return `Report: ${ev.text}`;
             case 'action': return `Doing: ${describeCall(ev.call)}`;
             case 'approval_request': return `Waiting for you to allow: ${describeCall(ev.call)}${ev.reason ? ` (${ev.reason})` : ''}.`;
             case 'approval_result': return ev.approved ? 'Allowed.' : 'Denied. The action was not performed.';
@@ -146,33 +198,90 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
         }
     }
 
+    // ---- lanes: one filter per agent --------------------------------------------------------------
+    function ensureLane(agent) {
+        if (!agent || ui.lanes.querySelector(`[data-lane="${CSS.escape(agent)}"]`)) return;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.lane = agent;
+        b.textContent = AGENT_LABELS[agent] ?? agent;
+        b.setAttribute('aria-pressed', 'false');
+        ui.lanes.append(b);
+        ui.lanes.hidden = false;
+    }
+    function selectLane(lane) {
+        state.lane = lane;
+        for (const b of ui.lanes.querySelectorAll('[data-lane]')) b.setAttribute('aria-pressed', String(b.dataset.lane === lane));
+        for (const li of ui.log.children) li.hidden = !inLane(li.dataset.agent);
+    }
+    const inLane = (agent) => state.lane === 'all' || !agent || agent === state.lane;
+
     function appendLog(ev) {
         const li = document.createElement('li');
         li.className = `ev ev-${ev.type}${ev.isError ? ' ev-failed' : ''}`;
         li.dataset.type = ev.type;
-        li.textContent = describeEvent(ev);
+        if (ev.agent) {
+            li.dataset.agent = ev.agent;
+            const tag = document.createElement('span');
+            tag.className = 'lane-tag';
+            tag.textContent = `${AGENT_LABELS[ev.agent] ?? ev.agent}${ev.taskId ? ` ${ev.taskId}` : ''}`;
+            li.append(tag, ' ');
+            ensureLane(ev.agent);
+        }
+        li.append(describeEvent(ev));
+        li.hidden = !inLane(ev.agent);
         ui.log.append(li);
-        li.scrollIntoView({ block: 'nearest' });
+        if (!li.hidden) li.scrollIntoView({ block: 'nearest' });
+        return li;
+    }
+
+    /** Streaming model text: one live line per lane, replaced by the plan event that follows. */
+    function appendDelta(ev) {
+        const key = ev.agent ?? '';
+        let li = state.live.get(key);
+        if (!li?.isConnected) {
+            li = appendLog({ type: 'plan_delta', agent: ev.agent });
+            li.classList.add('ev-live');
+            li.dataset.text = '';
+            state.live.set(key, li);
+        }
+        li.dataset.text += ev.text ?? '';
+        li.lastChild.textContent = li.dataset.text;
+    }
+    function endDelta(agent) {
+        const li = state.live.get(agent ?? '');
+        if (li) { li.remove(); state.live.delete(agent ?? ''); }
     }
 
     // ---- approval ------------------------------------------------------------------------------
-    function showApproval(ev) {
-        state.pendingApproval = ev.id;
-        ui.approvalText.textContent = describeCall(ev.call, { full: true });
+    // Parallel swarm tasks can wait for approval at the same time: they queue, oldest first.
+    function renderApproval() {
+        const ev = state.approvals[0];
+        ui.approval.hidden = !ev;
+        if (!ev) return;
+        const who = ev.agent ? `${AGENT_LABELS[ev.agent] ?? ev.agent}${ev.taskId ? ` (${ev.taskId})` : ''}: ` : '';
+        ui.approvalText.textContent = `${who}${describeCall(ev.call, { full: true })}`;
         ui.approvalReason.textContent = ev.reason ? `Why it needs you: ${ev.reason}` : '';
-        ui.approval.hidden = false;
         ui.deny.focus();
     }
+    function showApproval(ev) {
+        state.approvals.push(ev);
+        renderApproval();
+    }
+    function dropApproval(key) {
+        state.approvals = state.approvals.filter((a) => approvalKey(a) !== key);
+        renderApproval();
+    }
     function hideApproval() {
-        state.pendingApproval = null;
-        ui.approval.hidden = true;
+        state.approvals = [];
+        renderApproval();
     }
     async function answerApproval(approved) {
-        const id = state.pendingApproval;
-        if (!id) return;
-        hideApproval();
+        const ev = state.approvals[0];
+        if (!ev) return;
+        dropApproval(approvalKey(ev));
         try {
-            await post('/approve', { approvalId: id, approved });
+            await post('/approve', { approvalId: approvalKey(ev), approved });
         } catch (err) {
             setStatus(`Couldn't send your answer: ${err.message}`, 'error');
         }
@@ -180,15 +289,26 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
 
     // ---- events --------------------------------------------------------------------------------
     function onEvent(ev) {
+        if (ev.type === 'plan_delta') { appendDelta(ev); return; }
+        if (ev.type === 'plan') endDelta(ev.agent);
         appendLog(ev);
         switch (ev.type) {
             case 'run_start':
-                state.running = true;
-                state.elements = [];
-                drawOverlay();
+            case 'swarm_plan':
+                if (ev.type === 'swarm_plan' || !ev.agent) {
+                    state.running = true;
+                    state.swarmRun = ev.type === 'swarm_plan';
+                    ui.report.hidden = true;
+                }
+                if (!ev.agent) { state.elements = []; drawOverlay(); }
+                break;
+            case 'swarm_report':
+                ui.reportText.textContent = ev.text;
+                ui.report.hidden = false;
+                if (ui.narrate.checked) speak(ev.text);
                 break;
             case 'observe':
-                if (ev.screenId) showScreen(ev.screenId, ev.elements);
+                if (ev.screenId && inLane(ev.agent)) showScreen(ev.screenId, ev.elements);
                 queueStages('observe', 'understand');
                 break;
             case 'plan':
@@ -204,18 +324,23 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
                 if (ui.narrate.checked) speak(`Waiting for your approval to ${describeCall(ev.call)}.`);
                 break;
             case 'approval_result':
-                if (state.pendingApproval === ev.id) hideApproval();
+                dropApproval(approvalKey(ev));
                 break;
             case 'verify':
-                if (ev.screenId) showScreen(ev.screenId, ev.elements);
+                if (ev.screenId && inLane(ev.agent)) showScreen(ev.screenId, ev.elements);
                 queueStages('verify', 'understand');
                 break;
             default:
                 break;
         }
-        if (END_EVENTS.has(ev.type)) {
+        // In a swarm, a task's own end events carry its taskId; the swarm ends with its report.
+        const ended = ev.type === 'swarm_report' || (END_EVENTS.has(ev.type) && !ev.taskId && !(state.swarmRun && ev.type !== 'error'));
+        if (ended) {
             state.running = false;
+            state.swarmRun = false;
             hideApproval();
+            for (const li of state.live.values()) li.remove();
+            state.live.clear();
             queueStages(null);
         }
         syncControls();
@@ -263,13 +388,25 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
     async function run() {
         const instruction = ui.instruction.value.trim();
         if (!instruction) {
-            setStatus('Type an instruction first.', 'error');
+            setStatus(state.running ? 'Type a note to steer the run.' : 'Type an instruction first.', 'error');
             ui.instruction.focus();
             return;
         }
+        if (state.running) {
+            try {
+                await post('/steer', { text: instruction });
+                ui.instruction.value = '';
+            } catch (err) {
+                setStatus(`Couldn't steer the run: ${err.message}`, 'error');
+            }
+            return;
+        }
         ui.run.disabled = true;
+        const body = { instruction };
+        if (ui.engine.value) body.engine = ui.engine.value;
+        if (ui.swarm.checked && !ui.swarm.disabled) body.mode = 'swarm';
         try {
-            await post('/run', { instruction });
+            await post('/run', body); // the run's first event switches the controls to Steer
         } catch (err) {
             setStatus(`Couldn't start the run: ${err.message}`, 'error');
             syncControls();
@@ -286,6 +423,10 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
     ui.approve.addEventListener('click', () => answerApproval(true));
     ui.deny.addEventListener('click', () => answerApproval(false));
     ui.showBoxes.addEventListener('change', drawOverlay);
+    ui.lanes.addEventListener('click', (e) => {
+        const lane = e.target.closest('[data-lane]')?.dataset.lane;
+        if (lane) selectLane(lane);
+    });
     ui.screen.addEventListener('load', () => {
         ui.empty.hidden = true;
         drawOverlay();

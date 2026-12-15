@@ -146,7 +146,7 @@ test('a run lights the loop in order, shows the screen and boxes, and asks for a
   assert.ok((await logText()).some((t) => t.includes('Opening the settings menu.')));
   assert.match(await page.locator('#approvalText').textContent(), /x{150}; sudo rm -rf \/tmp\/cache”$/);
   assert.equal(await page.locator('#stopBtn').isEnabled(), true);
-  assert.equal(await page.locator('#runBtn').isEnabled(), false);
+  assert.equal(await page.locator('#runBtn').textContent(), 'Steer'); // during a run the box steers it
 
   await page.locator('#overlay[data-boxes="1"]').waitFor({ timeout: 5000 });
   await page.uncheck('#showBoxes');

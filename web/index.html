@@ -18,11 +18,17 @@
             <form id="commandForm" class="command" autocomplete="off">
                 <label for="instruction" class="visually-hidden">Instruction</label>
                 <textarea id="instruction" rows="2" maxlength="4000"
-                    placeholder="Open the text editor and write a shopping list. Or an instant command: click Save, type &quot;hello&quot; into Search, press enter"></textarea>
+                    placeholder="Open the text editor and write a shopping list. Or an instant command: click Save, type &quot;hello&quot; into Search, press enter, undo"></textarea>
                 <div class="command-actions">
                     <button type="submit" id="runBtn" class="run" disabled>Run</button>
                     <button type="button" id="stopBtn" class="stop" disabled>Stop</button>
                     <button type="button" id="micBtn" class="mic" aria-pressed="false" title="Dictate the instruction">Dictate</button>
+                </div>
+                <div class="command-options">
+                    <label id="engineField" class="engine-field" hidden>Engine
+                        <select id="engine"></select>
+                    </label>
+                    <label id="swarmField" class="swarm-field" data-available="false"><input type="checkbox" id="swarmMode" disabled> Swarm: split the work across parallel agents</label>
                 </div>
             </form>
 
@@ -58,6 +64,13 @@
 
                 <section class="journal" aria-label="Run log">
                     <h2>Run log</h2>
+                    <div id="report" class="report" hidden>
+                        <h3>Swarm report</h3>
+                        <p id="reportText"></p>
+                    </div>
+                    <div id="lanes" class="lanes" role="group" aria-label="Show the log of" hidden>
+                        <button type="button" data-lane="all" aria-pressed="true">All agents</button>
+                    </div>
                     <ol id="log" class="log"></ol>
                 </section>
             </div>
