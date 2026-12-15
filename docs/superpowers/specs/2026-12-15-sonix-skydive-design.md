@@ -59,3 +59,30 @@ through the existing Supertonic code when models are present, silent otherwise.
 ## Left to the builder
 Exact UI styling, event payload field names, retry/backoff constants, and the xdotool
 install path in the sandbox (apt from allowed mirrors).
+
+## Addendum: local real-time perception (approved 2026-12-15)
+
+The user asked for real-time local screen reading ("like YOLO26") used three ways; all three approved:
+1. **Grounding** — each screenshot sent to Claude is accompanied by a numbered list of detected
+   text and controls with exact coordinates (screenshot pixel space); Claude may click by number
+   through a custom `click_element` tool.
+2. **Watching between steps** — a custom `wait_for_text` tool and a background watcher resolve
+   "wait until X appears" locally, without model calls.
+3. **Instant commands** — simple instructions ("click Save", "type 'x' into Search", "press Enter")
+   are resolved locally when the target is unambiguous, still passing the safety gate; anything
+   else falls back to Claude.
+
+Decisions and constraints:
+- Python perception service (`perception/`), localhost only, stdlib HTTP server.
+- OCR: RapidOCR (`rapidocr-onnxruntime`, Apache-2.0, PP-OCR models bundled in the wheel).
+- Controls: YOLO26 exported to ONNX, run with `onnxruntime` (no torch at runtime). Stock COCO weights
+  do not know UI controls; a fine-tuning script for a UI dataset is provided but cannot be run here
+  (Hugging Face is not reachable from the build sandbox). Until a UI checkpoint exists, OCR provides
+  most elements.
+- Ultralytics/YOLO26 is AGPL-3.0: weights are downloaded/exported by script, never committed; the
+  README states the licence implication for hosted deployments.
+- "Real-time" on CPU = change-driven: tile diff against the previous frame; OCR re-runs only on
+  changed regions; cached elements elsewhere are kept.
+- Everything degrades gracefully: if the perception service is down, the agent runs on
+  screenshots alone and the fast path is disabled.
+- Console overlays detected boxes on the live screen.
