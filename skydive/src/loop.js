@@ -6,11 +6,17 @@
  * the model reports completion, the user stops it, a budget is exhausted, or errors persist.
  */
 import { classify } from './safety.js';
+import { fingerprint } from './frames.js';
 
 export const NOT_EXECUTED = 'Not executed: an earlier computer action in this turn failed.';
+export const STALE = 'Not executed: the screen changed since your last screenshot. Take a screenshot and try again.';
+export const UNCHANGED = 'Screen unchanged since your last screenshot.';
 export const APPROVAL_TIMEOUT_MS = 60_000;
 
 class Stopped extends Error {}
+
+/** A call that acts at a screen position the model chose from its last screenshot. */
+const hasCoordinate = (call) => Array.isArray(call.input?.coordinate) || Array.isArray(call.input?.start_coordinate);
 
 /**
  * Wait for a human decision, bounded by a timeout (deny) and the abort signal (stop).
@@ -49,7 +55,20 @@ function awaitApproval(requestApproval, call, reason, signal, timeoutMs) {
  *   approvalTimeoutMs?: number,
  *   prepareCall?: (call: import('./types.js').ToolCall) => Promise<import('./types.js').ToolCall | {result: import('./types.js').ToolResult}>,
  *   annotateShot?: (png: Buffer, opts: {forModel: boolean}) => Promise<{note: string, elements: object[]} | null>,
+ *   settle?: (opts: {signal: AbortSignal}) => Promise<unknown>,
+ *   isStale?: (opts: {signal: AbortSignal}) => Promise<boolean>|boolean,
+ *   takeSteer?: () => string[],
+ *   escalateOnError?: boolean,
  * }} opts
+ *
+ * Real-time options (all off when absent):
+ * - `settle` is awaited after each batch, before the verify screenshot.
+ * - `isStale` is asked once before a batch that holds a coordinate action; when it says the
+ *   screen changed since the model's screenshot, no call of the batch runs (each gets STALE).
+ * - `takeSteer` returns queued human notes; they are joined into the next `provider.step` note.
+ * - `escalateOnError` (default true) raises the provider's effort after a failed step.
+ * Duplicate elimination is always on: a screenshot result equal to the last image the model
+ * was sent (the first observation or any image result) is replaced by the UNCHANGED text.
  * @returns {Promise<{status: 'done'|'stopped'|'budget'|'failed', steps: number}>}
  */
 export async function runAgent({
@@ -64,6 +83,10 @@ export async function runAgent({
   approvalTimeoutMs = APPROVAL_TIMEOUT_MS,
   prepareCall = async (call) => call,
   annotateShot = async () => null,
+  settle,
+  isStale,
+  takeSteer,
+  escalateOnError = true,
 }) {
   const emit = (e) => rawEmit({ ...e, t: Date.now() });
   const checkStop = () => { if (signal.aborted) throw new Stopped(); };
@@ -77,7 +100,18 @@ export async function runAgent({
       (err) => { signal.removeEventListener('abort', onAbort); reject(signal.aborted ? new Stopped() : err); },
     );
   });
+  /** Await an optional helper; its failure is reported and does not end the run. */
+  const bestEffort = async (fn, what, fallback) => {
+    try {
+      return await untilStopped(fn());
+    } catch (err) {
+      if (err instanceof Stopped) throw err;
+      emit({ type: 'recover', error: `${what} failed: ${err.message}` });
+      return fallback;
+    }
+  };
   let steps = 0;
+  let lastSentFingerprint = null; // fingerprint of the last PNG the model was sent
 
   /** Run one call through gate, approval and executor. */
   async function execute(call) {
@@ -96,6 +130,11 @@ export async function runAgent({
     }
     const out = await untilStopped(executor.perform(prepared, { signal }));
     const result = { id: call.id, ...out };
+    if (out.png) {
+      const fp = fingerprint(out.png);
+      if (prepared.name === 'screenshot' && fp === lastSentFingerprint) return { id: call.id, text: UNCHANGED };
+      lastSentFingerprint = fp;
+    }
     if (out.png && prepared.name === 'screenshot') {
       const ann = await annotateShot(out.png, { forModel: true });
       if (ann?.note) result.extraText = ann.note;
@@ -107,6 +146,7 @@ export async function runAgent({
     emit({ type: 'run_start', instruction });
     checkStop();
     const first = await untilStopped(executor.screenshot());
+    lastSentFingerprint = fingerprint(first.png);
     const firstAnn = await annotateShot(first.png, { forModel: true });
     emit({ type: 'observe', png: first.png, ...(firstAnn ? { elements: firstAnn.elements } : {}) });
     let step = await untilStopped(provider.start(instruction, firstAnn ? { ...first, note: firstAnn.note } : first, { signal }));
@@ -127,7 +167,17 @@ export async function runAgent({
 
       const results = [];
       let failed = false;
+      let stale = false;
+      if (isStale && step.calls.some(hasCoordinate)) {
+        stale = await bestEffort(() => isStale({ signal }), 'stale check', false) === true;
+        if (stale) emit({ type: 'stale' });
+      }
       for (const call of step.calls) {
+        if (stale) {
+          results.push({ id: call.id, isError: true, text: STALE });
+          emit({ type: 'result', id: call.id, isError: true, text: STALE });
+          continue;
+        }
         if (failed) {
           results.push({ id: call.id, isError: true, text: NOT_EXECUTED });
           emit({ type: 'result', id: call.id, isError: true, text: NOT_EXECUTED });
@@ -148,17 +198,27 @@ export async function runAgent({
         emit({ type: 'result', id: call.id, isError: Boolean(result.isError), text: result.text ?? (result.png ? '[image]' : 'OK') });
       }
 
-      consecutiveErrors = failed ? consecutiveErrors + 1 : 0;
+      // A stale batch is nobody's error: it leaves the failure count as it was.
+      if (!stale) consecutiveErrors = failed ? consecutiveErrors + 1 : 0;
       if (consecutiveErrors >= maxConsecutiveErrors) {
         emit({ type: 'error', message: `${consecutiveErrors} consecutive steps failed; giving up` });
         return { status: 'failed', steps };
       }
+      if (failed && escalateOnError) {
+        const effort = provider.escalate?.();
+        if (effort) emit({ type: 'escalate', effort });
+      }
 
+      checkStop();
+      if (settle) await bestEffort(() => settle({ signal }), 'settle');
       checkStop();
       const after = await untilStopped(executor.screenshot());
       const afterAnn = await annotateShot(after.png, { forModel: false });
       emit({ type: 'verify', png: after.png, ...(afterAnn ? { elements: afterAnn.elements } : {}) });
-      step = await untilStopped(provider.step(results, { signal }));
+      const notes = takeSteer?.() ?? [];
+      const note = notes.length ? notes.join('\n\n') : undefined;
+      if (note) emit({ type: 'steer', text: note });
+      step = await untilStopped(provider.step(results, note ? { signal, note } : { signal }));
     }
   } catch (err) {
     if (err instanceof Stopped) {

@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
-"""Sonix Skydive X11 input injector.
+"""Sonix Skydive X11 input injector and screen grabber.
 
 A persistent helper that injects pointer and keyboard input through the XTEST
 extension (libXtst) using only the standard library (ctypes). It speaks JSON
 lines on stdin/stdout so the Node service pays no per-action process spawn.
 
+It also captures the root window through MIT-SHM (libXext): the X server writes
+the frame into a reusable shared-memory segment, and one memcpy copies it into a
+memory-mapped file under /dev/shm that the Node service reads.
+
 Request:  {"id": 1, "op": "move", "x": 10, "y": 20}
 Response: {"id": 1, "ok": true}  or  {"id": 1, "ok": false, "error": "..."}
 
 Ops: geometry, pointer, move{x,y}, button{button,down}, click{button,count,delay_ms},
-     keys{keys:[name...], down}, key{combo, repeat}, type{text, delay_ms}
+     keys{keys:[name...], down}, key{combo, repeat}, type{text, delay_ms},
+     capture -> {shm: true, w, h, stride, path} (BGRX rows), or {shm: false} without MIT-SHM
 """
 import ctypes
 import ctypes.util
 import json
+import mmap
+import os
 import sys
+import tempfile
 import time
 
 Display_p = ctypes.c_void_p
@@ -56,6 +64,189 @@ XT.XTestFakeMotionEvent.argtypes = [Display_p, ctypes.c_int, ctypes.c_int, ctype
 XT.XTestFakeButtonEvent.argtypes = [Display_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 XT.XTestFakeKeyEvent.argtypes = [Display_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 
+try:
+    XE = _load("Xext")
+    LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+except OSError:  # no MIT-SHM client library: capture reports shm:false
+    XE = LIBC = None
+
+
+class XShmSegmentInfo(ctypes.Structure):
+    _fields_ = [("shmseg", ctypes.c_ulong), ("shmid", ctypes.c_int), ("shmaddr", ctypes.c_void_p),
+                ("readOnly", ctypes.c_int)]
+
+
+class XImage(ctypes.Structure):
+    # Leading fields of Xlib's XImage; the rest (obdata, funcs) is never touched from Python.
+    _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
+                ("format", ctypes.c_int), ("data", ctypes.c_void_p), ("byte_order", ctypes.c_int),
+                ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int),
+                ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int), ("bytes_per_line", ctypes.c_int),
+                ("bits_per_pixel", ctypes.c_int), ("red_mask", ctypes.c_ulong),
+                ("green_mask", ctypes.c_ulong), ("blue_mask", ctypes.c_ulong)]
+
+
+class XErrorEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("display", Display_p), ("resourceid", ctypes.c_ulong),
+                ("serial", ctypes.c_ulong), ("error_code", ctypes.c_ubyte), ("request_code", ctypes.c_ubyte),
+                ("minor_code", ctypes.c_ubyte)]
+
+
+ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, Display_p, ctypes.POINTER(XErrorEvent))
+X.XSetErrorHandler.restype = ctypes.c_void_p
+X.XSetErrorHandler.argtypes = [ctypes.c_void_p]
+X.XDefaultVisual.restype = ctypes.c_void_p
+X.XDefaultVisual.argtypes = [Display_p, ctypes.c_int]
+X.XDefaultDepth.argtypes = [Display_p, ctypes.c_int]
+if XE is not None:
+    XE.XShmQueryExtension.argtypes = [Display_p]
+    XE.XShmCreateImage.restype = ctypes.POINTER(XImage)
+    XE.XShmCreateImage.argtypes = [Display_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_void_p,
+                                   ctypes.POINTER(XShmSegmentInfo), ctypes.c_uint, ctypes.c_uint]
+    XE.XShmAttach.argtypes = [Display_p, ctypes.POINTER(XShmSegmentInfo)]
+    XE.XShmDetach.argtypes = [Display_p, ctypes.POINTER(XShmSegmentInfo)]
+    XE.XShmGetImage.argtypes = [Display_p, Window, ctypes.POINTER(XImage), ctypes.c_int, ctypes.c_int,
+                                ctypes.c_ulong]
+    LIBC.shmget.restype = ctypes.c_int
+    LIBC.shmget.argtypes = [ctypes.c_int, ctypes.c_size_t, ctypes.c_int]
+    LIBC.shmat.restype = ctypes.c_void_p
+    LIBC.shmat.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    LIBC.shmdt.argtypes = [ctypes.c_void_p]
+    LIBC.shmctl.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+
+IPC_PRIVATE = 0
+IPC_CREAT = 0o1000
+IPC_RMID = 0
+ZPixmap = 2
+LSBFirst = 0
+ALL_PLANES = (1 << (8 * ctypes.sizeof(ctypes.c_ulong))) - 1
+
+
+class ShmGrabber:
+    """Root-window capture into one reusable MIT-SHM segment and one mapped output file."""
+
+    def __init__(self, display, screen, root):
+        self.d, self.screen, self.root = display, screen, root
+        self.available = XE is not None and bool(XE.XShmQueryExtension(display))
+        self.seg = None      # XShmSegmentInfo while attached
+        self.img = None      # POINTER(XImage)
+        self.size = (0, 0)
+        self.out = None      # (fd, mmap, ctypes view) of the output file
+        shm_dir = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
+        self.path = os.path.join(shm_dir, f"skydive-{os.getpid()}.raw")
+        self.errors = []
+        self._handler = ERROR_HANDLER(self._on_error)  # keep a reference for the C side
+
+    def _on_error(self, _display, event):
+        self.errors.append(event.contents.error_code)
+        return 0
+
+    def _guarded(self, fn):
+        """Run fn with a non-fatal X error handler (Xlib's default one exits the process)."""
+        self.errors.clear()
+        previous = X.XSetErrorHandler(ctypes.cast(self._handler, ctypes.c_void_p))
+        try:
+            result = fn()
+            X.XSync(self.d, 0)
+        finally:
+            X.XSetErrorHandler(previous)
+        if self.errors:
+            raise RuntimeError(f"X error {self.errors[0]} during MIT-SHM capture")
+        return result
+
+    def _alloc(self, w, h):
+        visual = X.XDefaultVisual(self.d, self.screen)
+        depth = X.XDefaultDepth(self.d, self.screen)
+        seg = XShmSegmentInfo()
+        img = XE.XShmCreateImage(self.d, visual, depth, ZPixmap, None, ctypes.byref(seg), w, h)
+        if not img:
+            raise RuntimeError("XShmCreateImage failed")
+        im = img.contents
+        if (im.bits_per_pixel != 32 or im.byte_order != LSBFirst or im.red_mask != 0xFF0000
+                or im.green_mask != 0xFF00 or im.blue_mask != 0xFF):
+            X.XFree(img)
+            raise LookupError("screen format is not 32-bit BGRX")
+        nbytes = im.bytes_per_line * h
+        seg.shmid = LIBC.shmget(IPC_PRIVATE, nbytes, IPC_CREAT | 0o600)
+        if seg.shmid < 0:
+            X.XFree(img)
+            raise OSError(ctypes.get_errno(), "shmget failed")
+        addr = LIBC.shmat(seg.shmid, None, 0)
+        if addr in (None, ctypes.c_void_p(-1).value):
+            LIBC.shmctl(seg.shmid, IPC_RMID, None)
+            X.XFree(img)
+            raise OSError(ctypes.get_errno(), "shmat failed")
+        seg.shmaddr = addr
+        im.data = addr
+        seg.readOnly = 0
+        try:
+            self._guarded(lambda: XE.XShmAttach(self.d, ctypes.byref(seg)))
+        except Exception:
+            LIBC.shmdt(ctypes.c_void_p(addr))
+            LIBC.shmctl(seg.shmid, IPC_RMID, None)
+            X.XFree(img)
+            raise
+        # Both sides are attached; the segment now goes away with the last detach, even on a crash.
+        LIBC.shmctl(seg.shmid, IPC_RMID, None)
+        self.seg, self.img, self.size = seg, img, (w, h)
+        self._map_output(nbytes)
+
+    def _map_output(self, nbytes):
+        self._unmap_output()
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.ftruncate(fd, nbytes)
+        mm = mmap.mmap(fd, nbytes)
+        self.out = (fd, mm, ctypes.c_char.from_buffer(mm))
+
+    def _unmap_output(self):
+        if self.out:
+            fd, mm, view = self.out
+            del view
+            self.out = None
+            mm.close()
+            os.close(fd)
+
+    def _free(self):
+        if self.seg is not None:
+            XE.XShmDetach(self.d, ctypes.byref(self.seg))
+            X.XSync(self.d, 0)
+            LIBC.shmdt(ctypes.c_void_p(self.seg.shmaddr))
+            X.XFree(self.img)
+            self.seg = self.img = None
+            self.size = (0, 0)
+
+    def close(self):
+        self._free()
+        self._unmap_output()
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+    def capture(self):
+        if not self.available:
+            return {"shm": False}
+        w, h = X.XDisplayWidth(self.d, self.screen), X.XDisplayHeight(self.d, self.screen)
+        if self.size != (w, h):
+            self._free()
+            try:
+                self._alloc(w, h)
+            except (LookupError, RuntimeError, OSError):
+                self.available = False  # e.g. a remote display or a 16-bit screen: use the fallback
+                return {"shm": False}
+        ok = self._guarded(lambda: XE.XShmGetImage(self.d, self.root, self.img, 0, 0, ALL_PLANES))
+        if not ok:
+            raise RuntimeError("XShmGetImage failed")
+        stride = self.img.contents.bytes_per_line
+        _, mm, view = self.out
+        ctypes.memmove(ctypes.addressof(view), self.seg.shmaddr, stride * h)
+        return {"shm": True, "w": w, "h": h, "stride": stride, "path": self.path}
+
+
 XK_Shift_L = 0xFFE1
 XK_Return = 0xFF0D
 XK_Tab = 0xFF09
@@ -85,6 +276,7 @@ class Injector:
         X.XDisplayKeycodes(self.d, ctypes.byref(lo), ctypes.byref(hi))
         self.min_kc, self.max_kc = lo.value, hi.value
         self.scratch = self._find_scratch_keycode()
+        self.grabber = ShmGrabber(self.d, self.screen, self.root)
 
     # --- keyboard mapping helpers -------------------------------------------------
     def _mapping_row(self, keycode):
@@ -238,14 +430,24 @@ class Injector:
             self._tap_keysym(self.keysym_for_char(ch), delay_ms / 1000)
         return {}
 
+    def capture(self):
+        return self.grabber.capture()
+
 
 def main():
     inj = Injector()
     ops = {
         "geometry": inj.geometry, "pointer": inj.pointer, "move": inj.move, "button": inj.button,
-        "click": inj.click, "keys": inj.keys, "key": inj.key, "type": inj.type,
+        "click": inj.click, "keys": inj.keys, "key": inj.key, "type": inj.type, "capture": inj.capture,
     }
     print(json.dumps({"id": 0, "ok": True, "ready": True}), flush=True)
+    try:
+        serve(ops)
+    finally:
+        inj.grabber.close()
+
+
+def serve(ops):
     for line in sys.stdin:
         if not line.strip():
             continue

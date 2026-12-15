@@ -1,21 +1,22 @@
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createX11Executor } from '../src/executors/x11.js';
+import { startInjector } from '../src/executors/xinject.js';
 
 function have(bin) {
   try { execFileSync('which', [bin], { stdio: 'ignore' }); return true; } catch { return false; }
 }
 // xdotool is only a test oracle (pointer location); input goes through skydive's XTEST injector.
-const missing = ['Xvfb', 'xdotool', 'import', 'python3'].filter((b) => !have(b));
+const missing = ['Xvfb', 'xdotool', 'import', 'convert', 'display', 'python3'].filter((b) => !have(b));
 const skip = missing.length ? `missing ${missing.join(', ')}` : false;
 
-async function startXvfb(display, geometry) {
-  const proc = spawn('Xvfb', [display, '-screen', '0', geometry, '-nolisten', 'tcp'], { stdio: 'ignore' });
+async function startXvfb(display, geometry, extra = []) {
+  const proc = spawn('Xvfb', [display, '-screen', '0', geometry, '-nolisten', 'tcp', ...extra], { stdio: 'ignore' });
   for (let i = 0; i < 50; i++) {
     try {
       execFileSync('xdotool', ['getdisplaygeometry'], { env: { ...process.env, DISPLAY: display }, stdio: 'ignore' });
@@ -183,5 +184,187 @@ describe('X11 executor on a 3840x2160 Xvfb (downscaled)', { skip }, () => {
     const r = await ex.perform({ id: '3', name: 'cursor_position', input: {} });
     const [, x, y] = /X=(\d+), Y=(\d+)/.exec(r.text).map(Number);
     assert.ok(Math.abs(x - 100) <= 1 && Math.abs(y - 100) <= 1, r.text);
+  });
+});
+
+/** Decode any PNG to packed 8-bit RGB with ImageMagick (an independent decoder). */
+function decodeRgb(png) {
+  return execFileSync('convert', ['png:-', '-depth', '8', 'rgb:-'], { input: png, maxBuffer: 256 * 1024 * 1024 });
+}
+
+const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+/** Paint a static, non-uniform picture (gradient plus text) on the root window. */
+async function paintRoot(display, geometry, dir) {
+  const bg = path.join(dir, 'bg.png');
+  execFileSync('convert', ['-size', geometry, 'gradient:red-blue', '-fill', 'white', '-pointsize', '48',
+    '-annotate', '+40+120', 'Sonix Skydive SHM', '-fill', 'yellow', '-draw', 'rectangle 300,300 340,333', bg]);
+  // `display -window root` sets the root background and exits (with status 1 here); with stdout
+  // on /dev/null it hangs, so its output is piped and discarded.
+  spawnSync('display', ['-window', 'root', bg], { env: { ...process.env, DISPLAY: display }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+  await sleep(100);
+}
+
+describe('X11 shared-memory capture on a 1280x800 Xvfb', { skip }, () => {
+  const display = ':94';
+  let xvfb;
+  let shm;
+  let imp;
+  before(async () => {
+    xvfb = await startXvfb(display, '1280x800x24');
+    await paintRoot(display, '1280x800', mkdtempSync(path.join(tmpdir(), 'skydive-')));
+    shm = await createX11Executor({ display });
+    imp = await createX11Executor({ display, shm: false });
+  });
+  after(() => { shm?.close(); imp?.close(); xvfb?.kill(); });
+
+  test('the injector capture op writes BGRX through MIT-SHM', async () => {
+    const inj = await startInjector({ display });
+    try {
+      const c = await inj.request('capture');
+      assert.equal(c.shm, true);
+      assert.deepEqual([c.w, c.h, c.stride], [1280, 800, 1280 * 4]);
+      assert.match(c.path, /skydive-\d+\.raw$/);
+      assert.equal(readFileSync(c.path).length, 1280 * 4 * 800);
+    } finally {
+      inj.close();
+    }
+  });
+
+  test('the executor uses SHM by default and import when asked', () => {
+    assert.equal(shm.captureMode, 'shm');
+    assert.equal(imp.captureMode, 'import');
+  });
+
+  test('the SHM screenshot has the screen size and matches import pixel for pixel', async () => {
+    const a = await shm.screenshot();
+    const b = await imp.screenshot();
+    assert.deepEqual(pngSize(a.png), { width: 1280, height: 800 });
+    assert.deepEqual(pngSize(b.png), { width: 1280, height: 800 });
+    assert.deepEqual([a.width, a.height], [b.width, b.height]);
+    const pa = decodeRgb(a.png);
+    const pb = decodeRgb(b.png);
+    assert.equal(pa.length, 1280 * 800 * 3);
+    assert.ok(new Set(pa).size > 10, 'the painted root is not uniform');
+    assert.ok(pa.equals(pb), 'SHM and import frames differ');
+  });
+
+  test('an SHM zoom matches an import zoom pixel for pixel', async () => {
+    const region = [280, 280, 520, 400];
+    const a = (await shm.perform({ id: 'z1', name: 'zoom', input: { region } })).png;
+    const b = (await imp.perform({ id: 'z2', name: 'zoom', input: { region } })).png;
+    assert.deepEqual(pngSize(a), { width: 240, height: 120 });
+    assert.ok(decodeRgb(a).equals(decodeRgb(b)));
+  });
+
+  test('frame() returns the screenshot PNG with a 64x40 thumbnail in both modes', async () => {
+    for (const ex of [shm, imp]) {
+      const f = await ex.frame();
+      assert.deepEqual(pngSize(f.png), { width: 1280, height: 800 });
+      assert.ok(f.thumb instanceof Uint8Array);
+      assert.equal(f.thumb.length, 64 * 40);
+    }
+    const [fa, fb] = [await shm.frame(), await imp.frame()];
+    assert.deepEqual([...fa.thumb], [...fb.thumb]);
+  });
+
+  test('concurrent SHM screenshots are not torn', async () => {
+    const ref = decodeRgb((await imp.screenshot()).png);
+    const shots = await Promise.all(Array.from({ length: 6 }, () => shm.screenshot()));
+    for (const s of shots) assert.ok(decodeRgb(s.png).equals(ref));
+  });
+
+  test('capture timings: SHM vs import (informational)', async (t) => {
+    const time = async (ex, n = 10) => {
+      const ms = [];
+      for (let i = 0; i < n; i++) {
+        const t0 = process.hrtime.bigint();
+        await ex.screenshot();
+        ms.push(Number(process.hrtime.bigint() - t0) / 1e6);
+      }
+      return median(ms);
+    };
+    const s = await time(shm);
+    const i = await time(imp);
+    const line = `screenshot 1280x800 median of 10: shm ${s.toFixed(1)} ms, import ${i.toFixed(1)} ms`;
+    t.diagnostic(line);
+  });
+
+  test('close removes the shared capture file', async () => {
+    const ex = await createX11Executor({ display });
+    const file = ex.capturePath;
+    assert.ok(file && existsSync(file));
+    ex.close();
+    await sleep(200);
+    assert.equal(existsSync(file), false);
+  });
+});
+
+describe('X11 shared-memory capture on a 3840x2160 Xvfb (downscaled)', { skip }, () => {
+  const display = ':95';
+  let xvfb;
+  let shm;
+  let imp;
+  before(async () => {
+    xvfb = await startXvfb(display, '3840x2160x24');
+    await paintRoot(display, '3840x2160', mkdtempSync(path.join(tmpdir(), 'skydive-')));
+    shm = await createX11Executor({ display });
+    imp = await createX11Executor({ display, shm: false });
+  });
+  after(() => { shm?.close(); imp?.close(); xvfb?.kill(); });
+
+  test('SHM and import screenshots have the same model-space size', async () => {
+    assert.equal(shm.captureMode, 'shm');
+    const a = await shm.screenshot();
+    const b = await imp.screenshot();
+    assert.deepEqual(pngSize(a.png), shm.screen);
+    assert.deepEqual(pngSize(b.png), pngSize(a.png));
+  });
+
+  test('capture timings at 4K: SHM vs import (informational)', async (t) => {
+    const time = async (ex, n = 3) => {
+      const ms = [];
+      for (let i = 0; i < n; i++) {
+        const t0 = process.hrtime.bigint();
+        await ex.screenshot();
+        ms.push(Number(process.hrtime.bigint() - t0) / 1e6);
+      }
+      return median(ms);
+    };
+    const s = await time(shm);
+    const i = await time(imp);
+    const line = `screenshot 3840x2160 -> ${shm.screen.width}x${shm.screen.height} median of 3: shm ${s.toFixed(1)} ms, import ${i.toFixed(1)} ms`;
+    t.diagnostic(line);
+  });
+});
+
+describe('X11 capture on an Xvfb without MIT-SHM (import fallback)', { skip }, () => {
+  const display = ':93';
+  let xvfb;
+  let ex;
+  before(async () => {
+    xvfb = await startXvfb(display, '640x400x24', ['-extension', 'MIT-SHM']);
+    await paintRoot(display, '640x400', mkdtempSync(path.join(tmpdir(), 'skydive-')));
+    ex = await createX11Executor({ display });
+  });
+  after(() => { ex?.close(); xvfb?.kill(); });
+
+  test('the capture op reports shm:false and the executor uses import', async () => {
+    const inj = await startInjector({ display });
+    try {
+      assert.deepEqual(await inj.request('capture'), { shm: false });
+    } finally {
+      inj.close();
+    }
+    assert.equal(ex.captureMode, 'import');
+    assert.equal(ex.capturePath, null);
+  });
+
+  test('screenshot, zoom and frame still work', async () => {
+    assert.deepEqual(pngSize((await ex.screenshot()).png), { width: 640, height: 400 });
+    assert.deepEqual(pngSize((await ex.perform({ id: 'z', name: 'zoom', input: { region: [10, 10, 110, 60] } })).png), { width: 100, height: 50 });
+    const f = await ex.frame();
+    assert.deepEqual(pngSize(f.png), { width: 640, height: 400 });
+    assert.equal(f.thumb.length, 64 * 40);
   });
 });
