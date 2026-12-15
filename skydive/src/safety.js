@@ -111,13 +111,26 @@ function firstMatch(rules, text) {
   return null;
 }
 
+/** Cloud metadata services: reachable from a VM, and they hand out credentials. */
+const METADATA_HOSTS = new Set(['metadata.google.internal', 'metadata', '[fd00:ec2::254]']);
+
+/** True for link-local addresses (169.254.0.0/16, fe80::/10), in any spelling the URL parser accepts. */
+function isLinkLocal(hostname) {
+  if (/^169\.254\.\d+\.\d+$/.test(hostname)) return true; // the WHATWG parser normalizes 0xa9fe…, decimal, etc.
+  return /^\[fe[89ab][0-9a-f]?:/i.test(hostname);
+}
+
 function classifyBrowser(name, input) {
   if (name === 'go_back') return ok();
   if (typeof input.url !== 'string' || !input.url) return deny('navigate requires url');
   if (input.url.length > MAX_URL_CHARS) return deny('url too long');
-  let protocol;
-  try { protocol = new URL(input.url).protocol; } catch { return deny('url is not absolute'); }
-  return protocol === 'http:' || protocol === 'https:' ? ok() : deny(`only http and https URLs, not ${protocol}`);
+  let url;
+  try { url = new URL(input.url); } catch { return deny('url is not absolute'); }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return deny(`only http and https URLs, not ${url.protocol}`);
+  if (url.username || url.password) return deny('URLs with embedded credentials are not allowed');
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (isLinkLocal(host) || METADATA_HOSTS.has(host)) return deny('link-local and cloud metadata addresses are not allowed');
+  return ok();
 }
 
 /**

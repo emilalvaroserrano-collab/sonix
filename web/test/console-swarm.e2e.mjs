@@ -25,6 +25,7 @@ const cli = path.resolve(webRoot, '../skydive/src/cli.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let tmp, engine, skydive, vite, browser, page;
+const TOKEN = 'e2e-swarm-console-token-0123456789';
 
 const freePort = () => new Promise((resolve) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
@@ -85,7 +86,7 @@ function startFakeEngine() {
 }
 
 function startSkydive(origin) {
-  const env = { ...process.env, HOME: tmp, OPENAI_API_KEY: 'test-key', SKYDIVE_OPENAI_BASE_URL: engine.url };
+  const env = { ...process.env, HOME: tmp, OPENAI_API_KEY: 'test-key', SKYDIVE_OPENAI_BASE_URL: engine.url, SKYDIVE_TOKEN: TOKEN };
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'XAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY']) delete env[k];
   const child = spawn(process.execPath, [cli, '--recording', '--no-perception', '--port', '0', '--origin', origin], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   return new Promise((resolve, reject) => {
@@ -125,7 +126,7 @@ before(async () => {
       }).observe(document.getElementById('log'), { subtree: true, childList: true, characterData: true });
     });
   }, skydive.url);
-  await page.goto(origin);
+  await page.goto(`${origin}/#token=${TOKEN}`);
   await page.locator('#status').filter({ hasText: /Connected/ }).waitFor({ timeout: 10000 });
 });
 

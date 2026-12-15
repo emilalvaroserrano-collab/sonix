@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
-  runMidsceneAgent, verifyScreen, loadMidscene, midsceneModelConfig, INSTALL_HINT,
+  runMidsceneAgent, verifyScreen, loadMidscene, midsceneModelConfig, INSTALL_HINT, createGate,
 } from '../src/agents/midscene.js';
 import { startFakeMidsceneModel, tap, input, complete } from './fixtures/fake-midscene-model.js';
 
@@ -313,4 +313,13 @@ test('an approved risky action runs', { skip }, async () => {
   } finally {
     await fake.close();
   }
+});
+
+test('the Midscene gate refuses navigation the safety gate denies, such as cloud metadata', async () => {
+  const sent = [];
+  const gate = createGate({ send: (e) => sent.push(e), signal: new AbortController().signal, requestApproval: async () => true, approvalTimeoutMs: 1000, state: {} });
+  await assert.rejects(Promise.resolve().then(() => gate('Navigate', { url: 'http://169.254.169.254/latest/' })), /link-local|metadata/);
+  await assert.rejects(Promise.resolve().then(() => gate('Navigate', { url: 'file:///etc/passwd' })), /Denied/);
+  assert.equal(sent.filter((e) => e.type === 'denied').length, 2);
+  await gate('Navigate', { url: 'https://example.com/' });
 });

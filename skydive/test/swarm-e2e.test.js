@@ -129,6 +129,7 @@ let site;
 let engines;
 let cli;
 let base;
+const TOKEN = 'e2e-swarm-token-0123456789';
 
 before(async () => {
   if (skip) return;
@@ -140,7 +141,7 @@ before(async () => {
     CLI, '--display', DISPLAY, '--port', '0', '--no-perception', '--max-parallel', process.env.E2E_MAX_PARALLEL ?? '3',
     '--engine', 'openai:main', '--agent', 'playwright=openai:pw', '--agent', 'selenium=openai:se', '--agent', 'desktop=openai:desk',
   ], {
-    env: { ...process.env, OPENAI_API_KEY: 'test-key', SKYDIVE_OPENAI_BASE_URL: engines.url, SKYDIVE_CHROMEDRIVER: CHROMEDRIVER },
+    env: { ...process.env, OPENAI_API_KEY: 'test-key', SKYDIVE_OPENAI_BASE_URL: engines.url, SKYDIVE_CHROMEDRIVER: CHROMEDRIVER, SKYDIVE_TOKEN: TOKEN },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errText = '';
@@ -165,11 +166,11 @@ after(async () => {
   xvfb?.kill();
 });
 
-const post = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const post = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-skydive-token': TOKEN }, body: JSON.stringify(body) });
 
 /** Collect SSE events until `until(event)` is true. */
 async function collect(until, timeoutMs = 60000) {
-  const res = await fetch(`${base}/events`);
+  const res = await fetch(`${base}/events`, { headers: { 'x-skydive-token': TOKEN } });
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   const events = [];

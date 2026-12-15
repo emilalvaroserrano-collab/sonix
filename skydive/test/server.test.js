@@ -318,3 +318,34 @@ test('a client that stops reading is disconnected once its buffer passes the lim
   assert.equal(closed, true);
   assert.equal((await (await fetch(`${base}/health`)).json()).sseClients, 0);
 });
+
+test('with an access token, control routes, events and screens refuse requests without it', async () => {
+  const token = 'tok-123456789';
+  const base = await start([step([], 'Done', true)], { token });
+  for (const [route, body] of [['/run', { instruction: 'x' }], ['/approve', { approvalId: 'a', approved: true }], ['/steer', { text: 'x' }], ['/stop', {}]]) {
+    const res = await post(`${base}${route}`, body);
+    assert.equal(res.status, 401, route);
+    assert.match((await res.json()).error, /access token/);
+    assert.equal((await post(`${base}${route}`, body, { 'x-skydive-token': 'wrong-token-value' })).status, 401, `${route} wrong`);
+  }
+  assert.equal((await fetch(`${base}/events`)).status, 401);
+  assert.equal((await fetch(`${base}/screen/abc`)).status, 401);
+  // Health stays open (it holds no secrets) and says whether the presented token is right.
+  assert.equal((await (await fetch(`${base}/health`)).json()).tokenOk, false);
+  assert.equal((await (await fetch(`${base}/health`, { headers: { 'x-skydive-token': token } })).json()).tokenOk, true);
+});
+
+test('with an access token, the header or the token query parameter lets requests through', async () => {
+  const token = 'tok-123456789';
+  const base = await start([step([], 'Done', true)], { token });
+  const viaQuery = await fetch(`${base}/events?token=${token}`); // EventSource cannot send headers
+  assert.equal(viaQuery.status, 200);
+  await viaQuery.body.cancel();
+  const events = collect(base, (e) => e.type === 'done', { 'x-skydive-token': token });
+  const res = await post(`${base}/run`, { instruction: 'go' }, { 'x-skydive-token': token });
+  assert.equal(res.status, 202);
+  const got = await events;
+  assert.ok(got.some((e) => e.type === 'done'));
+  const pre = await fetch(`${base}/run`, { method: 'OPTIONS', headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'POST' } });
+  assert.match(pre.headers.get('access-control-allow-headers'), /x-skydive-token/);
+});

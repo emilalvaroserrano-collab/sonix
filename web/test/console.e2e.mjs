@@ -36,7 +36,8 @@ const SCENE = {
   elements: [{ id: 1, kind: 'text', label: 'Settings', box: [100, 40, 200, 60], center: [150, 50], conf: 0.9 }],
 };
 
-let tmp, perception, skydive, vite, browser, page;
+let tmp, perception, skydive, vite, browser, page, consoleOrigin;
+const TOKEN = 'e2e-console-token-0123456789';
 
 const freePort = () => new Promise((resolve) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
@@ -55,7 +56,7 @@ function startStubPerception() {
 
 function startSkydive(origin, perceptionUrl, script) {
   const child = spawn(process.execPath, [cli, '--recording', '--scripted', script, '--port', '0',
-    '--origin', origin, '--perception-url', perceptionUrl], { stdio: ['ignore', 'pipe', 'pipe'] });
+    '--origin', origin, '--perception-url', perceptionUrl], { env: { ...process.env, SKYDIVE_TOKEN: TOKEN }, stdio: ['ignore', 'pipe', 'pipe'] });
   return new Promise((resolve, reject) => {
     let out = '';
     const timer = setTimeout(() => reject(new Error(`skydive did not start:\n${out}`)), 15000);
@@ -98,7 +99,8 @@ before(async () => {
       }).observe(loop, { subtree: true, attributes: true, attributeFilter: ['class'] });
     });
   }, skydive.url);
-  await page.goto(origin);
+  await page.goto(`${origin}/#token=${TOKEN}`);
+  consoleOrigin = origin;
 });
 
 after(async () => {
@@ -141,7 +143,8 @@ test('a run lights the loop in order, shows the screen and boxes, and asks for a
   }, null, { timeout: 5000 }).then(() => true, () => false);
   assert.ok(inOrder, `stages lit in order; saw ${(await page.evaluate(() => window.__stages)).join(' > ')}`);
 
-  assert.match(await page.locator('#screen').getAttribute('src'), /\/screen\/[\w-]+$/);
+  assert.match(await page.locator('#screen').getAttribute('src'), /\/screen\/[\w-]+\?token=/);
+  await page.waitForFunction(() => document.getElementById('screen').naturalWidth > 0, null, { timeout: 5000 });
   assert.ok((await page.locator('#log li').count()) >= 6);
   assert.ok((await logText()).some((t) => t.includes('Opening the settings menu.')));
   assert.match(await page.locator('#approvalText').textContent(), /x{150}; sudo rm -rf \/tmp\/cache”$/);
@@ -173,6 +176,19 @@ test('an instant command runs locally', async () => {
   await page.click('#runBtn');
   await page.locator('#log li', { hasText: 'Done' }).last().waitFor({ timeout: 5000 });
   assert.ok((await logText()).some((t) => /instant command/i.test(t)));
+});
+
+test('a page opened without the access token gets no control and is told why', async () => {
+  assert.equal(new URL(page.url()).hash, '', 'the token is removed from the address bar');
+  const context = await browser.newContext(); // a fresh profile, as an agent's browser would have
+  const stranger = await context.newPage();
+  await stranger.addInitScript((url) => { window.SKYDIVE_URL = url; }, skydive.url);
+  await stranger.goto(consoleOrigin);
+  await stranger.locator('#status').filter({ hasText: /no valid access token/ }).waitFor({ timeout: 10000 });
+  assert.equal(await stranger.locator('#runBtn').isEnabled(), false);
+  const res = await stranger.evaluate(async (url) => (await fetch(`${url}/stop`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, skydive.url);
+  assert.equal(res, 401);
+  await context.close();
 });
 
 test('with the service down, the status says so and Run is disabled', async () => {

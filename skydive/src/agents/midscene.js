@@ -167,7 +167,7 @@ function toToolCall(id, action, param) {
  * loop returns a denied result), and the model decides how to go on. `state.denial` keeps the
  * last block so a failed run's summary can say why.
  */
-function createGate({ send, signal, requestApproval, approvalTimeoutMs, state }) {
+export function createGate({ send, signal, requestApproval, approvalTimeoutMs, state }) {
   let n = 0;
   const block = (call, reason) => {
     const message = `Denied by the Skydive safety gate: ${reason}.`;
@@ -179,9 +179,8 @@ function createGate({ send, signal, requestApproval, approvalTimeoutMs, state })
     const id = `midscene-${++n}`;
     if (action === 'Navigate') {
       const call = { id, name: 'navigate', input: { url: String(param?.url ?? '') } };
-      let protocol = '';
-      try { protocol = new URL(call.input.url).protocol; } catch { /* invalid */ }
-      if (protocol !== 'http:' && protocol !== 'https:') block(call, 'navigate allows http and https URLs only');
+      const verdict = classify(call, VIEWPORT); // the same URL rules as the browser agents
+      if (verdict.risk !== 'ok') block(call, verdict.reason);
       return;
     }
     if (action === 'RegisterFileChooserAccept') {

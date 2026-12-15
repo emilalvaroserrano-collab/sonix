@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { randomBytes } from 'node:crypto';
 import { createService } from './server.js';
 import { createScriptedProvider } from './providers/scripted.js';
 import { availableProviders, createProvider, parseEngine, probeModels } from './providers/registry.js';
@@ -196,7 +197,13 @@ if (opt.scripted) {
   }
 }
 
+// The console proves it is the user's with this token (from the printed link); agent browsers
+// never see it. Removed from the environment so child processes such as browser-use don't inherit it.
+const token = process.env.SKYDIVE_TOKEN || randomBytes(24).toString('base64url');
+delete process.env.SKYDIVE_TOKEN;
+
 const service = createService({
+  token,
   makeProvider,
   executor,
   maxSteps: Number(opt['max-steps']),
@@ -224,6 +231,7 @@ const service = createService({
 
 const { port } = await service.listen(Number(opt.port));
 console.log(`Sonix Skydive listening on http://127.0.0.1:${port} (${opt.recording ? 'recording executor' : `display ${opt.display}`})`);
+console.log(`Open the console with this link (it carries the access token): ${opt.origin?.[0] ?? 'http://localhost:3000'}/#token=${token}`);
 
 const shutdown = async () => {
   await service.close();

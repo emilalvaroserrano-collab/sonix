@@ -4,7 +4,7 @@
  * rebinding protection), because POST /run makes this machine act.
  */
 import http from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { runAgent } from './loop.js';
 
 const DEFAULT_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'];
@@ -67,6 +67,7 @@ function readJson(req) {
  *   maxBufferedBytes?: number,
  *   executor: import('./types.js').Executor,
  *   allowedOrigins?: string[],
+ *   token?: string,
  *   approvalTimeoutMs?: number,
  *   maxSteps?: number,
  *   runOptions?: (ctx: {emit: (e: object) => void, signal: AbortSignal}) => object,
@@ -80,6 +81,7 @@ export function createService({
   makeProvider,
   executor,
   allowedOrigins = DEFAULT_ORIGINS,
+  token,
   approvalTimeoutMs,
   maxSteps,
   runOptions = () => ({}),
@@ -233,6 +235,18 @@ export function createService({
     res.end(JSON.stringify(body));
   }
 
+  /**
+   * The access token the console got from the link the CLI printed. Agent browsers run in fresh
+   * profiles and never see it, so a page an agent opens cannot approve, stop, steer or watch.
+   */
+  function tokenOk(req, url) {
+    if (token === undefined) return true;
+    const given = req.headers['x-skydive-token'] ?? url.searchParams.get('token') ?? '';
+    const a = Buffer.from(String(given));
+    const b = Buffer.from(token);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
   async function handle(req, res) {
     if (!allowedHosts.has(req.headers.host)) throw new HttpError(403, 'host not allowed');
     cors(req, res);
@@ -241,15 +255,18 @@ export function createService({
 
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'content-type');
+      res.setHeader('Access-Control-Allow-Headers', 'content-type, x-skydive-token');
       res.setHeader('Access-Control-Max-Age', '600');
       return send(res, 204);
     }
     if (route === 'GET /health') {
       return send(res, 200, {
         ok: true, running: Boolean(active), screen: executor.screen, sseClients: clients.size,
-        swarm: Boolean(runSwarm), ...health(),
+        swarm: Boolean(runSwarm), tokenOk: tokenOk(req, url), ...health(),
       });
+    }
+    if (!tokenOk(req, url)) {
+      throw new HttpError(401, 'missing or wrong access token: open the console link the Skydive service printed at start');
     }
     if (route === 'GET /events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });

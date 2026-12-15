@@ -18,8 +18,27 @@ const approvalKey = (ev) => (ev.taskId ? `${ev.taskId}/${ev.id}` : ev.id);
 
 const $ = (id) => document.getElementById(id);
 
+const TOKEN_KEY = 'skydive-token';
+const NO_TOKEN = 'This page has no valid access token. Open the console link the Skydive service printed when it started (it ends in #token=…).';
+
+/**
+ * The access token from the link the service printed (#token=…), kept for this tab only. The
+ * fragment is removed from the address bar so it isn't shared by copying the URL.
+ */
+function readToken() {
+    const fromHash = new URLSearchParams(location.hash.slice(1)).get('token');
+    if (fromHash) {
+        sessionStorage.setItem(TOKEN_KEY, fromHash);
+        history.replaceState(null, '', location.pathname + location.search);
+    }
+    return window.SKYDIVE_TOKEN ?? sessionStorage.getItem(TOKEN_KEY) ?? '';
+}
+
 export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:8787' } = {}) {
     const base = String(baseUrl).replace(/\/+$/, '');
+    const token = readToken();
+    const auth = { 'x-skydive-token': token };
+    const withToken = (path) => `${base}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
     const ui = {
         form: $('commandForm'), instruction: $('instruction'), run: $('runBtn'), stop: $('stopBtn'), mic: $('micBtn'),
         status: $('status'), loop: $('loop'), frame: $('frame'), screen: $('screen'), empty: $('screenEmpty'),
@@ -78,9 +97,15 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
 
     async function refreshHealth() {
         try {
-            const res = await fetch(`${base}/health`);
+            const res = await fetch(`${base}/health`, { headers: auth });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const h = await res.json();
+            if (h.tokenOk === false) {
+                state.connected = false;
+                setStatus(NO_TOKEN, 'error');
+                syncControls();
+                return;
+            }
             state.screen = h.screen ?? null;
             if (state.screen?.width && state.screen?.height) {
                 ui.frame.style.aspectRatio = `${state.screen.width} / ${state.screen.height}`;
@@ -116,7 +141,7 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
 
     // ---- screen and overlay --------------------------------------------------------------------
     function showScreen(screenId, elements) {
-        ui.screen.src = `${base}/screen/${encodeURIComponent(screenId)}`;
+        ui.screen.src = withToken(`/screen/${encodeURIComponent(screenId)}`);
         ui.frame.classList.add('has-screen');
         state.elements = Array.isArray(elements) ? elements : [];
         drawOverlay();
@@ -347,7 +372,7 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
     }
 
     function connect() {
-        const source = new EventSource(`${base}/events`);
+        const source = new EventSource(withToken('/events'));
         source.addEventListener('open', () => {
             state.connected = true;
             refreshHealth();
@@ -357,6 +382,7 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
             syncControls();
             if (source.readyState === EventSource.CLOSED) {
                 setStatus(`The Skydive service at ${base} refused this page. Start it with --origin ${location.origin}. Retrying…`, 'error');
+                refreshHealth(); // says so instead if the refusal was a missing token
                 setTimeout(connect, 5000);
             } else {
                 setStatus(`Can't reach the Skydive service at ${base}. Start it with "npm start" in skydive/. Retrying…`, 'error');
@@ -375,7 +401,7 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
     async function post(route, body) {
         const res = await fetch(`${base}${route}`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...auth },
             body: JSON.stringify(body ?? {}),
         });
         if (!res.ok) {

@@ -117,6 +117,18 @@ test('browser navigate is ok only for absolute http(s) URLs', () => {
   assert.equal(risk(call('navigate', { url: `https://example.com/${'a'.repeat(5000)}` })), 'deny');
 });
 
+test('navigate refuses link-local and cloud metadata addresses in any spelling, and embedded credentials', () => {
+  for (const url of [
+    'http://169.254.169.254/latest/meta-data/', 'http://2852039166/', 'http://0xa9.0xfe.0xa9.0xfe/', 'http://169.254.1.1:8080/',
+    'http://[fe80::1]/', 'http://[fd00:ec2::254]/', 'http://metadata.google.internal/computeMetadata/v1/', 'http://METADATA.google.internal./',
+    'https://user:secret@example.com/',
+  ]) {
+    assert.equal(risk(call('navigate', { url })), 'deny', url);
+  }
+  assert.match(classify(call('navigate', { url: 'http://169.254.169.254/' }), screen).reason, /link-local|metadata/);
+  assert.equal(risk(call('navigate', { url: 'http://169.255.0.1/' })), 'ok');
+});
+
 test('browser go_back is ok', () => {
   assert.equal(risk(call('go_back', {})), 'ok');
 });
