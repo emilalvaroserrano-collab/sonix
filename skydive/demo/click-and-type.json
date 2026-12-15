@@ -1,0 +1,12 @@
+{
+  "description": "Scripted demo: focus the terminal in the top-left corner, run a command, verify.",
+  "steps": [
+    { "text": "Focusing the terminal window.", "calls": [{ "id": "d1", "name": "left_click", "input": { "coordinate": [100, 50] } }] },
+    { "text": "Typing the command and running it.", "calls": [
+      { "id": "d2", "name": "type", "input": { "text": "echo SKYDIVE_OK" } },
+      { "id": "d3", "name": "key", "input": { "text": "Return" } },
+      { "id": "d4", "name": "screenshot", "input": {} }
+    ] },
+    { "text": "The command ran; objective complete.", "calls": [], "done": true }
+  ]
+}
