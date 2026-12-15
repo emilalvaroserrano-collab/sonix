@@ -320,3 +320,31 @@ Read the `claude-api` skill (Skill tool) before editing `claude.js`.
 **Docs:** cover providers, agents, the swarm and the optimization table.
 
 - [ ] Write the tests first, implement, run all suites, commit `skydive: wire engines, swarm and real-time engine into the service and console`.
+
+### Task H: Midscene agent and visual verification (added on the user's request)
+
+Midscene (`@midscene/web`, MIT, JavaScript) is a vision-driven UI agent. It contributes two things: an autonomous browser agent that uses vision-grounding models (`act`), and an independent visual check of results (`assert` and `query`).
+
+**Files:**
+- Create: `skydive/src/agents/midscene.js`, `skydive/test/midscene.test.js`, `skydive/test/fixtures/fake-midscene-model.js`
+- Modify: `skydive/package.json` (`@midscene/web` as an `optionalDependencies` entry, loaded with dynamic `import()`; when it's missing, the error says how to install it)
+
+**Interfaces (produces):**
+- `runMidsceneAgent({goal, engine, env=process.env, emit, signal, startUrl, headless=true, check})` returns `Promise<{status:'done'|'failed'|'stopped', summary, verified?: boolean}>`. It:
+  - launches its own Playwright Chromium (`createRequire(import.meta.url)('playwright')`; `SKYDIVE_CHROMIUM` as executablePath when set);
+  - wraps the page in Midscene's `PlaywrightAgent`;
+  - runs `act(goal)`;
+  - when `check` (a natural-language assertion) is given, runs `assert(check)` and sets `verified`;
+  - emits `plan` events for Midscene's progress, if the installed version exposes a callback for it;
+  - closes the browser on finish and on abort (abort resolves `stopped` within 2 s).
+- `verifyScreen({engine, env, page, assertion, signal})` returns `{ok, reason}`, wrapping `assert` and catching its error. The swarm or integration can use it to check another agent's browser page.
+- Model configuration comes from the `Engine`: map it onto Midscene's documented environment or config keys, as read from the installed package source and docs, in a per-agent config object, never by mutating `process.env` globally. Gemini and the other OpenAI-compatible providers go through their OpenAI-compatible base URLs from `registry.js` (Task A; if it isn't merged in your worktree, take the base URLs from the plan's Global Constraints). Midscene needs vision-grounding models: document which model families it supports, as its source and docs list them.
+
+- [ ] Tests (first):
+  - with a fake OpenAI-compatible server returning Midscene's expected planning/locate response format (read it from the installed `@midscene/core` source) against the local test page, `act` clicks the button and `#out` changes;
+  - `assert` passes and fails as the fake model says;
+  - abort closes the browser and resolves `stopped`;
+  - when `@midscene/web` is missing, the error names the install command (simulate this by injecting the importer).
+
+  If Midscene's prompt protocol can't be faked reliably, test the wrapper with an injected agent factory, and report exactly what stays unverified.
+- [ ] Implement, `npm test`, commit `skydive: add the Midscene agent and visual verification`.
