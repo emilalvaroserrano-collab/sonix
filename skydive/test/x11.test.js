@@ -116,6 +116,34 @@ describe('X11 executor on a 1280x800 Xvfb', { skip }, () => {
     }
   });
 
+  test('wait is cut short by the abort signal', async () => {
+    const c = new AbortController();
+    setTimeout(() => c.abort(), 100);
+    const t0 = Date.now();
+    await assert.rejects(ex.perform({ id: 'w', name: 'wait', input: { duration: 30 } }, { signal: c.signal }), /stopped/);
+    assert.ok(Date.now() - t0 < 1000);
+  });
+
+  test('a long type stops between chunks when aborted', { skip: have('xterm') ? false : 'xterm missing' }, async () => {
+    const out = path.join(mkdtempSync(path.join(tmpdir(), 'skydive-')), 'abort.txt');
+    const term = spawn('xterm', ['-geometry', '80x10+0+0', '-u8', '-e', 'sh', '-c', `cat > '${out}'`], {
+      env: { ...process.env, DISPLAY: display, LC_ALL: 'C.UTF-8' }, stdio: 'ignore',
+    });
+    try {
+      await sleep(1500);
+      await ex.perform({ id: 'a0', name: 'left_click', input: { coordinate: [100, 50] } });
+      const c = new AbortController();
+      setTimeout(() => c.abort(), 300);
+      await assert.rejects(ex.perform({ id: 'a1', name: 'type', input: { text: 'a'.repeat(600) } }, { signal: c.signal }), /stopped/);
+      await ex.perform({ id: 'a2', name: 'key', input: { text: 'Return' } });
+      await sleep(500);
+      const typed = readFileSync(out, 'utf8').trim().length;
+      assert.ok(typed > 0 && typed < 200, `typed ${typed} of 600`);
+    } finally {
+      term.kill();
+    }
+  });
+
   test('unknown member rejects', async () => {
     await assert.rejects(ex.perform({ id: '10', name: 'self_destruct', input: {} }), /unsupported/);
   });

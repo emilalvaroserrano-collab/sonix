@@ -67,6 +67,16 @@ export async function runAgent({
 }) {
   const emit = (e) => rawEmit({ ...e, t: Date.now() });
   const checkStop = () => { if (signal.aborted) throw new Stopped(); };
+  /** Settle with `promise`, or reject with Stopped as soon as the run is aborted. */
+  const untilStopped = (promise) => new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(new Stopped()); return; }
+    const onAbort = () => reject(new Stopped());
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (err) => { signal.removeEventListener('abort', onAbort); reject(signal.aborted ? new Stopped() : err); },
+    );
+  });
   let steps = 0;
 
   /** Run one call through gate, approval and executor. */
@@ -84,7 +94,7 @@ export async function runAgent({
       if (!approved) return { id: call.id, isError: true, text: `Action ${reason} (${verdict.reason}). Do not retry it.` };
       checkStop();
     }
-    const out = await executor.perform(prepared);
+    const out = await untilStopped(executor.perform(prepared, { signal }));
     const result = { id: call.id, ...out };
     if (out.png && prepared.name === 'screenshot') {
       const ann = await annotateShot(out.png, { forModel: true });
@@ -96,10 +106,10 @@ export async function runAgent({
   try {
     emit({ type: 'run_start', instruction });
     checkStop();
-    const first = await executor.screenshot();
+    const first = await untilStopped(executor.screenshot());
     const firstAnn = await annotateShot(first.png, { forModel: true });
     emit({ type: 'observe', png: first.png, ...(firstAnn ? { elements: firstAnn.elements } : {}) });
-    let step = await provider.start(instruction, firstAnn ? { ...first, note: firstAnn.note } : first);
+    let step = await untilStopped(provider.start(instruction, firstAnn ? { ...first, note: firstAnn.note } : first, { signal }));
     let consecutiveErrors = 0;
 
     for (;;) {
@@ -145,10 +155,10 @@ export async function runAgent({
       }
 
       checkStop();
-      const after = await executor.screenshot();
+      const after = await untilStopped(executor.screenshot());
       const afterAnn = await annotateShot(after.png, { forModel: false });
       emit({ type: 'verify', png: after.png, ...(afterAnn ? { elements: afterAnn.elements } : {}) });
-      step = await provider.step(results);
+      step = await untilStopped(provider.step(results, { signal }));
     }
   } catch (err) {
     if (err instanceof Stopped) {

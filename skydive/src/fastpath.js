@@ -5,7 +5,6 @@
  * Actions still pass the safety gate and approvals, because they run through runAgent.
  */
 import { runAgent } from './loop.js';
-import { createScriptedProvider } from './providers/scripted.js';
 import { findMatches, formatScene } from './perception.js';
 
 const KEYS = {
@@ -105,10 +104,17 @@ export async function runFastPath({ instruction, executor, perception, emit, sig
     return { handled: false, reason: resolved.fallback };
   }
 
-  const provider = createScriptedProvider([
-    { calls: resolved.calls, text: `Instant command: ${resolved.summary}.`, done: false },
-    { calls: [], text: 'Done locally, no model call needed.', done: true },
-  ]);
+  // One step of resolved calls; the run is done only if every call succeeded.
+  const provider = {
+    async start() {
+      return { calls: resolved.calls, text: `Instant command: ${resolved.summary}.`, done: false };
+    },
+    async step(results) {
+      const bad = results.find((r) => r.isError);
+      if (bad) throw new Error(`Instant command did not complete: ${bad.text}`);
+      return { calls: [], text: 'Done locally, no model call needed.', done: true };
+    },
+  };
   const done = runAgent({
     instruction, provider, executor, signal, requestApproval,
     emit: (e) => emit(e.type === 'run_start' ? { ...e, mode: 'fast' } : e),

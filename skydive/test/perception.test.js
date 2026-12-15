@@ -85,7 +85,7 @@ test('provider sends grounding tools next to the toolset and element text after 
     { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' },
   ];
   const create = async (p) => { requests.push(structuredClone(p)); return responses.shift(); };
-  const p = createClaudeProvider({ client: { messages: { create } }, fallbacks: false, extraTools: GROUNDING_TOOLS });
+  const p = createClaudeProvider({ client: { messages: { create }, beta: { messages: { create } } }, fallbacks: false, extraTools: GROUNDING_TOOLS });
   await p.start('go', { png: Buffer.from('x'), width: 1, height: 1, note: 'Detected elements:\n[1] text "Save" @ (1,1)' });
   assert.deepEqual(requests[0].tools.map((t) => t.type ?? t.name), ['computer_toolset_20260801', 'click_element', 'wait_for_text']);
   assert.equal(requests[0].messages[0].content[2].text, 'Detected elements:\n[1] text "Save" @ (1,1)');
@@ -158,6 +158,23 @@ test('wait_for_text reports where the text appeared', async () => {
   });
   await run;
   assert.match(provider.received[0][0].text, /Found "Done" at \(70,80\) \[3\]/);
+});
+
+test('after wait_for_text, element ids mean what the model was last shown', async () => {
+  const before = scene(el(1, 'File', [5, 5]), el(2, 'Save', [25, 5]));
+  const after = scene(el(1, 'Loaded', [25, 5]), el(2, 'Delete', [60, 60]), el(3, 'Save', [25, 40]));
+  const { run, executor, provider } = groundedRun({
+    steps: [
+      { calls: [{ id: 'w1', name: 'wait_for_text', input: { text: 'Loaded', timeout_s: 5 } }], text: '', done: false },
+      { calls: [{ id: 'c1', name: 'click_element', input: { element_id: 2 } }], text: '', done: false },
+      { calls: [], done: true, text: '' },
+    ],
+    perception: fakePerception(before, after),
+  });
+  await run;
+  // The model is shown the new list with the result, so id 2 is "Delete" for both sides.
+  assert.match(provider.received[0][0].text, /\[2\] text "Delete"/);
+  assert.deepEqual(executor.log.at(-1).input.coordinate, [60, 60]);
 });
 
 test('wait_for_text rejects a timeout above 60 s', async () => {

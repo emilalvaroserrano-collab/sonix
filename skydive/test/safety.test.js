@@ -73,6 +73,18 @@ test('dangerous key combos require approval, plain keys are ok', () => {
   assert.equal(risk(call('key', { text: 'ctrl+s' })), 'ok');
 });
 
+test('dangerous key combos need approval in every spelling the injector accepts', () => {
+  for (const text of ['control+alt+Delete', 'ctrl+alt+del', 'alt+ctrl+Delete', 'Control_L+Alt_L+Delete',
+    'ctrl+a ctrl+alt+BackSpace', 'ctrl+shift+alt+F1', 'CTRL+ALT+DELETE', 'meta+l', 'win+l', 'Super_L+l',
+    'cmd+L', 'alt+Print', 'Alt_R+Sys_Req']) {
+    assert.equal(risk(call('key', { text })), 'approve', text);
+  }
+  assert.equal(risk(call('hold_key', { text: 'win+l', duration: 1 })), 'approve');
+  for (const text of ['ctrl+l', 'alt+F4', 'super', 'l', 'ctrl+alt+t', 'Delete', 'ctrl+Delete']) {
+    assert.equal(risk(call('key', { text })), 'ok', text);
+  }
+});
+
 test('key repeat outside 1..100 is denied', () => {
   assert.equal(risk(call('key', { text: 'a', repeat: 101 })), 'deny');
 });

@@ -110,12 +110,13 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
     }
 
     // ---- log -----------------------------------------------------------------------------------
-    function describeCall(call) {
+    /** A one-line description of an action; `full` keeps typed text whole (the approval prompt needs all of it). */
+    function describeCall(call, { full = false } = {}) {
         const input = call?.input ?? {};
         const at = Array.isArray(input.coordinate) ? ` at (${input.coordinate.join(', ')})` : '';
         const name = String(call?.name ?? 'action').replaceAll('_', ' ');
         if (typeof input.text === 'string') {
-            const shown = input.text.length > 120 ? `${input.text.slice(0, 120)}…` : input.text;
+            const shown = !full && input.text.length > 120 ? `${input.text.slice(0, 120)}…` : input.text;
             return `${name} “${shown}”${at}`;
         }
         if (input.element_id !== undefined) return `${name} #${input.element_id}`;
@@ -157,7 +158,7 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
     // ---- approval ------------------------------------------------------------------------------
     function showApproval(ev) {
         state.pendingApproval = ev.id;
-        ui.approvalText.textContent = describeCall(ev.call);
+        ui.approvalText.textContent = describeCall(ev.call, { full: true });
         ui.approvalReason.textContent = ev.reason ? `Why it needs you: ${ev.reason}` : '';
         ui.approval.hidden = false;
         ui.deny.focus();

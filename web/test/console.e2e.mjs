@@ -26,7 +26,8 @@ const cli = path.resolve(webRoot, '../skydive/src/cli.js');
 
 const STEPS = [
   { text: 'Opening the settings menu.', calls: [{ id: 's1', name: 'left_click', input: { coordinate: [150, 50] } }] },
-  { text: 'Clearing the cache.', calls: [{ id: 's2', name: 'type', input: { text: 'sudo rm -rf /tmp/cache' } }] },
+  // The risky part comes after 150 harmless characters: the approval prompt must show all of it.
+  { text: 'Clearing the cache.', calls: [{ id: 's2', name: 'type', input: { text: `echo ${'x'.repeat(150)}; sudo rm -rf /tmp/cache` } }] },
   { text: 'Trying a reboot instead.', calls: [{ id: 's3', name: 'type', input: { text: 'sudo reboot' } }] },
   { text: 'Finished.', calls: [], done: true },
 ];
@@ -143,7 +144,7 @@ test('a run lights the loop in order, shows the screen and boxes, and asks for a
   assert.match(await page.locator('#screen').getAttribute('src'), /\/screen\/[\w-]+$/);
   assert.ok((await page.locator('#log li').count()) >= 6);
   assert.ok((await logText()).some((t) => t.includes('Opening the settings menu.')));
-  assert.match(await page.locator('#approval').textContent(), /sudo rm -rf \/tmp\/cache/);
+  assert.match(await page.locator('#approvalText').textContent(), /x{150}; sudo rm -rf \/tmp\/cache”$/);
   assert.equal(await page.locator('#stopBtn').isEnabled(), true);
   assert.equal(await page.locator('#runBtn').isEnabled(), false);
 

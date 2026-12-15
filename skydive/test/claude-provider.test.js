@@ -7,13 +7,15 @@ const shot = { png: PNG, width: 1280, height: 800 };
 
 function fakeClient(responses) {
   const requests = [];
-  const create = async (params) => {
+  const options = [];
+  const create = async (params, opts) => {
     requests.push(structuredClone(params));
+    options.push(opts);
     const r = responses.shift();
     if (!r) throw new Error('no more responses');
     return r;
   };
-  return { requests, client: { messages: { create }, beta: { messages: { create } } } };
+  return { requests, options, client: { messages: { create }, beta: { messages: { create } } } };
 }
 
 const toolUse = (id, name, input = {}) => ({ type: 'tool_use', id, name, toolset_name: 'computer', input });
@@ -27,7 +29,8 @@ test('first request carries the computer toolset, the instruction and the screen
   const req = requests[0];
   assert.equal(req.model, 'claude-opus-5-5');
   assert.deepEqual(req.tools[0], { type: 'computer_toolset_20260801' });
-  assert.equal(req.betas, undefined);
+  assert.deepEqual(req.betas, ['thinking-display-updates-2026-08-18']);
+  assert.equal(req.fallbacks, undefined);
   assert.deepEqual(req.output_config, { effort: 'high' });
   const [text, image] = req.messages[0].content;
   assert.equal(text.text, 'Open the menu');
@@ -41,7 +44,7 @@ test('first request carries the computer toolset, the instruction and the screen
 test('fallbacks are enabled by default through the beta endpoint', async () => {
   const { client, requests } = fakeClient([reply([{ type: 'text', text: 'done' }], 'end_turn')]);
   await createClaudeProvider({ client }).start('x', shot);
-  assert.deepEqual(requests[0].betas, ['server-side-fallback-2026-07-01']);
+  assert.deepEqual(requests[0].betas, ['thinking-display-updates-2026-08-18', 'server-side-fallback-2026-07-01']);
   assert.equal(requests[0].fallbacks, 'default');
 });
 
@@ -103,4 +106,27 @@ test('refusal rejects with ProviderRefusalError', async () => {
 test('max_tokens without tool calls is an error, not completion', async () => {
   const { client } = fakeClient([reply([{ type: 'text', text: 'trunc' }], 'max_tokens')]);
   await assert.rejects(createClaudeProvider({ client, fallbacks: false }).start('x', shot), /max_tokens/);
+});
+
+test('progress-update thinking blocks become the step text, in order with text blocks', async () => {
+  const { client, requests } = fakeClient([reply([
+    { type: 'thinking', thinking: '', signature: 'a' },
+    { type: 'thinking', thinking: 'The menu is closed; opening it.', signature: 'b' },
+    toolUse('t1', 'left_click', { coordinate: [5, 5] }),
+    { type: 'thinking', thinking: 'This part of the response was interrupted before it finished.', signature: 'c' },
+  ])]);
+  const p = createClaudeProvider({ client });
+  const step = await p.start('Open the menu', shot);
+  assert.deepEqual(requests[0].thinking, { type: 'adaptive', display: 'updates' });
+  assert.ok(requests[0].betas.includes('thinking-display-updates-2026-08-18'));
+  assert.ok(requests[0].betas.includes('server-side-fallback-2026-07-01'));
+  assert.equal(step.text, 'The menu is closed; opening it.');
+});
+
+test('the abort signal reaches the API request', async () => {
+  const { client, options } = fakeClient([reply([toolUse('t1', 'screenshot')])]);
+  const p = createClaudeProvider({ client });
+  const c = new AbortController();
+  await p.start('x', shot, { signal: c.signal });
+  assert.equal(options[0]?.signal, c.signal);
 });

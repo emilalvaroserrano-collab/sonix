@@ -17,6 +17,22 @@ const MAX_PNG_BYTES = 64 * 1024 * 1024;
 
 const MOUSE_BUTTON = { left_click: 1, middle_click: 2, right_click: 3 };
 const SCROLL_BUTTON = { up: 4, down: 5, left: 6, right: 7 };
+const TYPE_CHUNK = 50; // characters per injector request, so Stop takes effect mid-text
+
+/** Sleep that rejects with "stopped" when the signal aborts. */
+async function pause(ms, signal) {
+  try {
+    await sleep(ms, undefined, signal ? { signal } : undefined);
+  } catch (err) {
+    if (err.name === 'AbortError') throw new Error('stopped');
+    throw err;
+  }
+}
+
+function throwIfStopped(signal) {
+  if (signal?.aborted) throw new Error('stopped');
+}
+
 const MODIFIERS = new Set(['shift', 'ctrl', 'control', 'alt', 'super', 'meta', 'cmd']);
 
 function parseModifiers(text) {
@@ -85,7 +101,7 @@ export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_ED
     return capture(args);
   }
 
-  async function perform(call) {
+  async function perform(call, { signal } = {}) {
     const input = call.input ?? {};
     switch (call.name) {
       case 'screenshot':
@@ -140,9 +156,14 @@ export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_ED
         }
         return { text: 'OK' };
       }
-      case 'type':
-        await inj.request('type', { text: input.text });
+      case 'type': {
+        const chars = Array.from(input.text);
+        for (let i = 0; i < chars.length; i += TYPE_CHUNK) {
+          throwIfStopped(signal);
+          await inj.request('type', { text: chars.slice(i, i + TYPE_CHUNK).join('') });
+        }
         return { text: 'OK' };
+      }
       case 'key': {
         await inj.request('key', { combo: input.text.trim(), repeat: input.repeat ?? 1 });
         return { text: 'OK' };
@@ -151,14 +172,14 @@ export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_ED
         const keys = input.text.trim().split('+');
         await inj.request('keys', { keys, down: true });
         try {
-          await sleep(input.duration * 1000);
+          await pause(input.duration * 1000, signal);
         } finally {
           await inj.request('keys', { keys, down: false });
         }
         return { text: 'OK' };
       }
       case 'wait':
-        await sleep(Math.min(300, input.duration) * 1000);
+        await pause(Math.min(300, input.duration) * 1000, signal);
         return { text: 'OK' };
       default:
         throw new Error(`unsupported action "${call.name}"`);

@@ -39,11 +39,40 @@ const SECRET_TEXT = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'private key'],
 ];
 
-const RISKY_KEYS = [
-  [/^ctrl\+alt\+(delete|backspace|f\d{1,2})$/i, 'system key combination'],
-  [/^super\+l$/i, 'locks the session'],
-  [/^alt\+(sysrq|print)/i, 'kernel SysRq'],
+/** Canonical key names: every alias the injector (native/xinject.py) resolves maps to one name here. */
+const KEY_CANON = {
+  ctrl: 'ctrl', control: 'ctrl', control_l: 'ctrl', control_r: 'ctrl',
+  alt: 'alt', alt_l: 'alt', alt_r: 'alt', meta_l: 'super', meta_r: 'super',
+  super: 'super', super_l: 'super', super_r: 'super', meta: 'super', cmd: 'super', win: 'super',
+  shift: 'shift', shift_l: 'shift', shift_r: 'shift',
+  del: 'delete', delete: 'delete', backspace: 'backspace',
+  print: 'sysrq', sysrq: 'sysrq', sys_req: 'sysrq',
+};
+
+/**
+ * Split a key string into chords of canonical key names, the way the injector reads it:
+ * whitespace separates chords, `+` joins keys inside a chord, modifiers come in any order.
+ * @returns {Set<string>[]}
+ */
+export function parseChords(text) {
+  return text.trim().split(/\s+/).filter(Boolean).map((chord) =>
+    new Set(chord.split('+').filter(Boolean).map((k) => KEY_CANON[k.toLowerCase()] ?? k.toLowerCase())));
+}
+
+const RISKY_CHORDS = [
+  [(c) => c.has('ctrl') && c.has('alt') && [...c].some((k) => k === 'delete' || k === 'backspace' || /^f\d{1,2}$/.test(k)),
+    'system key combination'],
+  [(c) => c.has('super') && c.has('l'), 'locks the session'],
+  [(c) => c.has('alt') && c.has('sysrq'), 'kernel SysRq'],
 ];
+
+/** The reason the first risky chord in `text` is risky, or null. */
+function riskyKeys(text) {
+  for (const chord of parseChords(text)) {
+    for (const [test, reason] of RISKY_CHORDS) if (test(chord)) return reason;
+  }
+  return null;
+}
 
 const ok = () => ({ risk: 'ok' });
 const deny = (reason) => ({ risk: 'deny', reason });
@@ -131,14 +160,14 @@ export function classify(call, screen) {
       if (input.repeat !== undefined && !(Number.isInteger(input.repeat) && input.repeat >= 1 && input.repeat <= 100)) {
         return deny('repeat must be 1..100');
       }
-      const risky = firstMatch(RISKY_KEYS, input.text.trim());
+      const risky = riskyKeys(input.text);
       return risky ? approve(risky) : ok();
     }
     case 'hold_key': {
       if (typeof input.text !== 'string' || !input.text.trim()) return deny('hold_key requires text');
       const bad = checkDuration(input.duration, MAX_WAIT_S);
       if (bad) return bad;
-      const risky = firstMatch(RISKY_KEYS, input.text.trim());
+      const risky = riskyKeys(input.text);
       if (risky) return approve(risky);
       return input.duration > HOLD_APPROVAL_S ? approve(`holds a key for ${input.duration}s`) : ok();
     }

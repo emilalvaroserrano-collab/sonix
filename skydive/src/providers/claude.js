@@ -9,6 +9,9 @@ import { KNOWN_TOOLS } from '../safety.js';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+// Text the model writes between tool calls comes back as `thinking` blocks, empty unless display is "updates".
+const UPDATES_BETA = 'thinking-display-updates-2026-08-18';
+const INTERRUPTED = 'This part of the response was interrupted before it finished.';
 
 export const DEFAULT_SYSTEM = [
   'You are Sonix Skydive, an agent operating a Linux desktop through the computer tools.',
@@ -17,7 +20,7 @@ export const DEFAULT_SYSTEM = [
   'If an action fails or the screen is not what you expected, adapt and try another approach.',
   'Some actions need human approval; if one is not approved, do not retry it - find another way',
   'or explain what you need. When the objective is complete, reply with a short summary and no',
-  'tool calls. Narrate each step in one short sentence.',
+  'tool calls.',
 ].join(' ');
 
 export class ProviderRefusalError extends Error {
@@ -63,18 +66,19 @@ export function createClaudeProvider({
     return block;
   }
 
-  async function send() {
+  async function send(signal) {
     const params = {
       model,
       max_tokens: maxTokens,
       system,
       tools: [{ type: 'computer_toolset_20260801' }, ...extraTools],
+      thinking: { type: 'adaptive', display: 'updates' },
       output_config: { effort },
       messages,
+      betas: fallbacks ? [UPDATES_BETA, FALLBACK_BETA] : [UPDATES_BETA],
+      ...(fallbacks ? { fallbacks: 'default' } : {}),
     };
-    const response = fallbacks
-      ? await client.beta.messages.create({ ...params, betas: [FALLBACK_BETA], fallbacks: 'default' })
-      : await client.messages.create(params);
+    const response = await client.beta.messages.create(params, signal ? { signal } : undefined);
 
     if (response.stop_reason === 'refusal') throw new ProviderRefusalError(response.stop_details);
 
@@ -83,7 +87,10 @@ export function createClaudeProvider({
     const calls = content
       .filter((b) => b.type === 'tool_use')
       .map((b) => ({ id: b.id, name: b.name, input: b.input ?? {} }));
-    const text = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+    const text = content
+      .map((b) => (b.type === 'text' ? b.text : b.type === 'thinking' ? b.thinking : ''))
+      .filter((t) => t && t.trim() && t.trim() !== INTERRUPTED)
+      .join('\n').trim();
     lastCalls = calls;
 
     if (!calls.length && response.stop_reason === 'max_tokens') {
@@ -93,15 +100,15 @@ export function createClaudeProvider({
   }
 
   return {
-    async start(instruction, shot) {
+    async start(instruction, shot, { signal } = {}) {
       const content = [{ type: 'text', text: instruction }, image(shot.png)];
       if (shot.note) content.push({ type: 'text', text: shot.note });
       messages.push({ role: 'user', content });
-      return send();
+      return send(signal);
     },
-    async step(results) {
+    async step(results, { signal } = {}) {
       messages.push({ role: 'user', content: results.map(toToolResult) });
-      return send();
+      return send(signal);
     },
   };
 }

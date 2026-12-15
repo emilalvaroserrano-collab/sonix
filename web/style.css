@@ -225,6 +225,14 @@ body {
 }
 
 .approval p { margin-top: 4px; overflow-wrap: anywhere; }
+
+#approvalText {
+    max-height: 9em;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 0.9rem;
+}
 .approval-reason { color: var(--slate); }
 
 .approval-actions {

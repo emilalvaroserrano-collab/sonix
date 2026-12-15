@@ -98,6 +98,32 @@ test('runFastPath still asks for approval on risky typing', async () => {
   assert.deepEqual(executor.log.map((c) => c.name), ['left_click']);
 });
 
+test('a denied instant command ends as an error, not done', async () => {
+  let asked = null;
+  const { run, executor, events } = fastCtx({
+    instruction: 'press control+alt+delete',
+    perception: { analyze: async () => scene() },
+    approve: async (call) => { asked = call; return false; },
+  });
+  const out = await run();
+  assert.equal((await out.done).status, 'failed');
+  assert.equal(asked?.name, 'key', 'the alias spelling still asks for approval');
+  assert.equal(executor.log.length, 0);
+  assert.ok(!events.some((e) => e.type === 'done'));
+  assert.match(events.at(-1).message, /did not complete/);
+});
+
+test('a failed instant command ends as an error, not done', async () => {
+  const executor = createRecordingExecutor({ screen, failOn: new Set(['left_click']) });
+  const events = [];
+  const out = await runFastPath({
+    instruction: 'click Save', executor, emit: (e) => events.push(e), signal: new AbortController().signal,
+    requestApproval: async () => true, perception: { analyze: async () => scene(el(2, 'Save', [400, 300])) },
+  });
+  assert.equal((await out.done).status, 'failed');
+  assert.equal(events.at(-1).type, 'error');
+});
+
 test('runFastPath declines what it cannot resolve without acting', async () => {
   const { run, executor, events } = fastCtx({ instruction: 'click OK', perception: { analyze: async () => scene(el(1, 'OK', [1, 1]), el(2, 'OK', [9, 9])) } });
   const out = await run();

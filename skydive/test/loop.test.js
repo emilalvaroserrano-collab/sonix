@@ -127,6 +127,43 @@ test('abort between steps stops before the next action', async () => {
   assert.equal(h.executor.log.length, 0);
 });
 
+test('stop interrupts an in-flight action, and the executor receives the abort signal', async () => {
+  let seen;
+  const executor = {
+    screen,
+    async screenshot() { return { png: Buffer.from('p'), ...screen }; },
+    perform(_call, opts) { seen = opts?.signal; return new Promise((r) => setTimeout(() => r({ text: 'OK' }), 1500)); },
+  };
+  const controller = new AbortController();
+  const events = [];
+  const run = runAgent({
+    instruction: 'x', executor, signal: controller.signal, requestApproval: async () => true,
+    provider: createScriptedProvider([step([call('a', 'wait', { duration: 1 })]), step([], '', true)]),
+    emit: (e) => { events.push(e); if (e.type === 'action') setTimeout(() => controller.abort(), 50); },
+  });
+  const t0 = Date.now();
+  const out = await run;
+  assert.equal(out.status, 'stopped');
+  assert.ok(Date.now() - t0 < 700, `stopped after ${Date.now() - t0} ms`);
+  assert.ok(seen instanceof AbortSignal);
+});
+
+test('stop interrupts an in-flight model call, and the provider receives the abort signal', async () => {
+  let seen;
+  const provider = {
+    async start() { return step([call('a', 'mouse_move', { coordinate: [1, 1] })]); },
+    step(_results, opts) { seen = opts?.signal; return new Promise(() => {}); },
+  };
+  const controller = new AbortController();
+  const run = runAgent({
+    instruction: 'x', provider, executor: createRecordingExecutor({ screen }), signal: controller.signal,
+    requestApproval: async () => true,
+    emit: (e) => { if (e.type === 'verify') setTimeout(() => controller.abort(), 20); },
+  });
+  assert.equal((await run).status, 'stopped');
+  assert.ok(seen instanceof AbortSignal);
+});
+
 test('maxSteps bounds an endless provider', async () => {
   const endless = Array.from({ length: 10 }, (_, i) => step([call(`s${i}`, 'mouse_move', { coordinate: [1, 1] })]));
   const { run, events } = harness({ steps: endless, maxSteps: 2 });

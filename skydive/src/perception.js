@@ -172,12 +172,15 @@ export function createGrounding({ perception, executor }) {
         if (!text || text.length > 200) return error('text must be 1-200 characters.');
         const t = input.timeout_s;
         if (typeof t !== 'number' || !(t > 0) || t > MAX_WAIT_S) return error(`timeout_s must be in (0, ${MAX_WAIT_S}].`);
+        let latest = null;
         const found = await waitForText({
           executor, perception, text, timeoutMs: t * 1000, signal,
-          onScene: (scene) => { if (scene) modelScene = scene; },
+          onScene: (scene) => { if (scene) latest = scene; },
         });
         if (!found) return error(`Timed out after ${t}s waiting for ${JSON.stringify(text)}.`);
-        return { result: { id: call.id, text: `Found ${JSON.stringify(text)} at (${found.center[0]},${found.center[1]}) [${found.id}].` } };
+        // The model gets the scene the match came from, so its ids and click_element's agree.
+        modelScene = latest;
+        return { result: { id: call.id, text: `Found ${JSON.stringify(text)} at (${found.center[0]},${found.center[1]}) [${found.id}].\nDetected elements:\n${formatScene(latest)}` } };
       }
 
       return call;
