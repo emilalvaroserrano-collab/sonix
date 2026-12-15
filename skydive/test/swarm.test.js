@@ -293,6 +293,28 @@ test('abort stops every running task and returns stopped', async () => {
   assert.equal(events.at(-1).type, 'swarm_report');
 });
 
+test('swarm_planning is emitted before the planner is called, so a client can offer Stop at once', async () => {
+  const events = [];
+  const controller = new AbortController();
+  let plannerCalledAfter = null;
+  const main = {
+    complete: ({ signal }) => {
+      plannerCalledAfter = events.map((e) => e.type);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+    },
+  };
+  const run = runSwarm({
+    instruction: 'do the big thing', main, agents: { desktop: loopAgent('desktop', []).agent },
+    emit: (e) => events.push(e), signal: controller.signal, requestApproval: async () => true,
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(plannerCalledAfter, ['swarm_planning']);
+  controller.abort();
+  const out = await run;
+  assert.equal(out.status, 'stopped');
+  assert.ok(!events.some((e) => e.type === 'task_start'), 'nothing starts after Stop during planning');
+});
+
 test('events: swarm_plan first, inner events carry agent and taskId, swarm_report last', async () => {
   const timeline = [];
   const { run, events } = harness({
@@ -300,11 +322,12 @@ test('events: swarm_plan first, inner events carry agent and taskId, swarm_repor
     agents: { playwright: loopAgent('playwright', timeline).agent, selenium: loopAgent('selenium', timeline).agent },
   });
   const out = await run;
-  assert.equal(events[0].type, 'swarm_plan');
-  assert.deepEqual(events[0].tasks.map((t) => t.id), ['a', 'b']);
+  assert.equal(events[0].type, 'swarm_planning');
+  assert.equal(events[1].type, 'swarm_plan');
+  assert.deepEqual(events[1].tasks.map((t) => t.id), ['a', 'b']);
   assert.deepEqual(events.at(-1), { ...events.at(-1), type: 'swarm_report', text: 'all good' });
   assert.equal(out.report, 'all good');
-  const inner = events.slice(1, -1);
+  const inner = events.slice(2, -1);
   assert.ok(inner.length > 6);
   for (const e of inner) {
     assert.ok(['a', 'b'].includes(e.taskId), `missing taskId: ${JSON.stringify(e)}`);

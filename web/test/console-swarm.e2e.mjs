@@ -50,6 +50,7 @@ function startFakeEngine() {
       requests.push(body);
       const schema = body.response_format?.json_schema?.schema;
       if (schema) {
+        if (schema.properties.tasks && textOf(body.messages).includes('plan slowly')) await sleep(4000);
         const content = schema.properties.tasks
           ? JSON.stringify({ tasks: [
             { id: 'd1', agent: 'desktop', goal: 'Click the corner.', dependsOn: [] },
@@ -169,6 +170,18 @@ test('a single run streams its text live and can be steered while it runs', asyn
     'a partial line was shown while the text streamed');
   assert.equal(await page.locator('#log .ev-live').count(), 0);
   assert.equal(await page.locator('#runBtn').textContent(), 'Run');
+});
+
+test('Stop is available while the swarm is still planning', async () => {
+  await page.check('#swarmMode');
+  await page.fill('#instruction', 'plan slowly, then click');
+  await page.click('#runBtn');
+  await page.locator('#log li', { hasText: 'Planning the swarm' }).waitFor({ timeout: 3000 });
+  assert.equal(await page.locator('#stopBtn').isEnabled(), true);
+  await page.click('#stopBtn');
+  await page.waitForFunction(() => document.getElementById('runBtn').textContent === 'Run' && !document.getElementById('runBtn').disabled, null, { timeout: 10000 });
+  assert.ok(!(await logText()).some((t) => /Started:/.test(t)), 'no task started');
+  await page.uncheck('#swarmMode');
 });
 
 test('swarm mode shows the plan, one lane per agent, and the report', async () => {

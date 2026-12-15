@@ -10,7 +10,7 @@ const STAGE_DWELL_MS = 180; // each lit stage stays visible at least this long, 
 const END_EVENTS = new Set(['done', 'stopped', 'budget', 'error']);
 const EVENT_TYPES = ['run_start', 'fastpath', 'observe', 'plan', 'plan_delta', 'action', 'approval_request', 'approval_result',
     'result', 'recover', 'verify', 'done', 'stopped', 'budget', 'error', 'steer', 'stale', 'escalate', 'denied',
-    'swarm_plan', 'task_start', 'task_end', 'swarm_report'];
+    'swarm_planning', 'swarm_plan', 'task_start', 'task_end', 'swarm_report'];
 const AGENT_LABELS = { desktop: 'Desktop', playwright: 'Playwright', selenium: 'Selenium', browser_use: 'browser-use', midscene: 'Midscene' };
 
 /** Approvals from swarm tasks are keyed by task, matching the service. */
@@ -206,6 +206,7 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
             case 'escalate': return `Thinking harder after a failed step (effort ${ev.effort}).`;
             case 'denied': return `Blocked by the safety gate: ${describeCall(ev.call)}${ev.reason ? ` (${ev.reason})` : ''}.`;
             case 'swarm_plan': return `Swarm plan: ${ev.tasks.map((t) => `${t.id} on ${AGENT_LABELS[t.agent] ?? t.agent}${t.dependsOn?.length ? ` after ${t.dependsOn.join(', ')}` : ''}`).join('; ')}.`;
+            case 'swarm_planning': return 'Planning the swarm…';
             case 'task_start': return `Started: ${ev.goal}`;
             case 'task_end': return `Finished (${ev.status}): ${ev.summary}`;
             case 'swarm_report': return `Report: ${ev.text}`;
@@ -319,10 +320,11 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
         appendLog(ev);
         switch (ev.type) {
             case 'run_start':
+            case 'swarm_planning':
             case 'swarm_plan':
-                if (ev.type === 'swarm_plan' || !ev.agent) {
+                if (ev.type !== 'run_start' || !ev.agent) {
                     state.running = true;
-                    state.swarmRun = ev.type === 'swarm_plan';
+                    state.swarmRun = ev.type !== 'run_start';
                     ui.report.hidden = true;
                 }
                 if (!ev.agent) { state.elements = []; drawOverlay(); }
@@ -428,6 +430,7 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
             return;
         }
         ui.run.disabled = true;
+        ui.report.hidden = true; // a new run's report replaces the last one
         const body = { instruction };
         if (ui.engine.value) body.engine = ui.engine.value;
         if (ui.swarm.checked && !ui.swarm.disabled) body.mode = 'swarm';

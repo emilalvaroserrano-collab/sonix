@@ -156,6 +156,7 @@ export async function runSwarm({
   maxSteps,
 }) {
   const emit = (e) => rawEmit({ t: Date.now(), ...e });
+  emit({ type: 'swarm_planning' }); // before the planner call, so clients can offer Stop at once
   const tasks = await planTasks({ main, instruction, agents, signal });
   emit({ type: 'swarm_plan', tasks });
 
