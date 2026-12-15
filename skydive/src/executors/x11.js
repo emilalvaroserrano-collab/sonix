@@ -1,16 +1,22 @@
 /**
- * X11 executor: injects input through XTEST (native/xinject.py, a persistent helper)
- * and captures the screen with ImageMagick `import`.
+ * X11 executor: injects input through XTEST (native/xinject.py, a persistent helper) and
+ * captures the screen through MIT-SHM in the same helper, encoding the PNG in-process
+ * (executors/png.js). Without MIT-SHM (remote display, unusual pixel format) it falls back to
+ * ImageMagick `import`. Both paths give screenshots of the same size and scaling.
  *
  * Coordinates arriving from the model are in "model space" (the possibly downscaled
  * screenshot); they are mapped to real pixels before injection. External commands are
  * spawned with execFile and an argument vector, never through a shell.
  */
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { unlinkSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { scaleFor, MAX_LONG_EDGE } from './scale.js';
 import { startInjector } from './xinject.js';
+import { encodePng, bgrxToRgb, downscaleBox } from './png.js';
+import { thumb } from '../frames.js';
 
 const run = promisify(execFile);
 const MAX_PNG_BYTES = 64 * 1024 * 1024;
@@ -44,15 +50,61 @@ function parseModifiers(text) {
   });
 }
 
+/** Copy a w x h region out of packed RGB. */
+function cropRgb(rgb, width, x, y, w, h) {
+  const out = Buffer.allocUnsafe(w * h * 3);
+  for (let row = 0; row < h; row++) rgb.copy(out, row * w * 3, ((y + row) * width + x) * 3, ((y + row) * width + x + w) * 3);
+  return out;
+}
+
 /**
- * @param {{display?: string, maxEdge?: number}} [opts]
- * @returns {Promise<import('../types.js').Executor & {real: {width: number, height: number}, scale: number, close(): void}>}
+ * @param {{display?: string, maxEdge?: number, shm?: boolean}} [opts]  `shm: false` forces `import`.
+ * @returns {Promise<import('../types.js').Executor & {
+ *   real: {width: number, height: number}, scale: number, captureMode: 'shm'|'import', capturePath: string|null,
+ *   frame(): Promise<{png: Buffer, thumb: Uint8Array}>, close(): void}>}
  */
-export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_EDGE } = {}) {
+export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_EDGE, shm = true } = {}) {
   const env = { ...process.env, DISPLAY: display };
   const inj = await startInjector({ display });
   const capture = async (args) =>
     (await run('import', ['-silent', '-window', 'root', ...args, 'png:-'], { env, encoding: 'buffer', maxBuffer: MAX_PNG_BYTES })).stdout;
+  const captureRgb = async () =>
+    (await run('import', ['-silent', '-window', 'root', '-depth', '8', 'rgb:-'], { env, encoding: 'buffer', maxBuffer: MAX_PNG_BYTES * 2 })).stdout;
+
+  // Probe MIT-SHM once; an older helper without the capture op also means "use import".
+  let captureMode = 'import';
+  let capturePath = null;
+  if (shm) {
+    try {
+      const probe = await inj.request('capture');
+      if (probe.shm) { captureMode = 'shm'; capturePath = probe.path; }
+    } catch { /* fall back to import */ }
+  }
+
+  // The helper reuses one output file, so a capture and the read of its file must not interleave
+  // with another capture.
+  let shmQueue = Promise.resolve();
+  const grabShm = () => {
+    const job = shmQueue.then(async () => {
+      const c = await inj.request('capture');
+      if (!c.shm) throw new Error('MIT-SHM capture is no longer available');
+      const buf = await readFile(c.path);
+      return { rgb: bgrxToRgb(buf, c.w, c.h, c.stride), w: c.w, h: c.h };
+    });
+    shmQueue = job.catch(() => {});
+    return job;
+  };
+  /** Full-resolution RGB of the root window, from SHM, or from `import` when SHM is off or fails. */
+  const grabRgb = async () => {
+    if (captureMode === 'shm') {
+      try {
+        return await grabShm();
+      } catch {
+        captureMode = 'import';
+      }
+    }
+    return { rgb: await captureRgb(), w: realW, h: realH };
+  };
 
   const { width: realW, height: realH } = await inj.request('geometry');
   if (!(realW > 0 && realH > 0)) {
@@ -85,9 +137,28 @@ export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_ED
     }
   };
 
+  /** Encode a full-resolution frame at the model-space size. */
+  const toModelPng = ({ rgb, w, h }) => {
+    const out = w === screen.width && h === screen.height ? rgb : downscaleBox(rgb, w, h, screen.width, screen.height);
+    return encodePng({ data: out, width: screen.width, height: screen.height, channels: 3 });
+  };
+
   async function screenshot() {
+    if (captureMode === 'shm') {
+      try {
+        return { png: toModelPng(await grabShm()), width: screen.width, height: screen.height };
+      } catch {
+        captureMode = 'import';
+      }
+    }
     const args = scale < 1 ? ['-resize', `${screen.width}x${screen.height}!`] : [];
     return { png: await capture(args), width: screen.width, height: screen.height };
+  }
+
+  /** The model-space screenshot plus a 64x40 grayscale thumbnail, for the screen watcher. */
+  async function frame() {
+    const f = await grabRgb();
+    return { png: toModelPng(f), thumb: thumb(f.rgb, f.w, f.h) };
   }
 
   async function zoom([x0, y0, x1, y1]) {
@@ -96,8 +167,21 @@ export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_ED
     const w = Math.max(1, rx1 - rx0);
     const h = Math.max(1, ry1 - ry0);
     const s = scaleFor(w, h, maxEdge);
+    const [tw, th] = s < 1 ? [Math.round(w * s), Math.round(h * s)] : [w, h];
+    if (captureMode === 'shm') {
+      try {
+        const f = await grabShm();
+        const cw = Math.min(w, f.w - rx0);
+        const ch = Math.min(h, f.h - ry0);
+        let out = cropRgb(f.rgb, f.w, rx0, ry0, cw, ch);
+        if (tw !== cw || th !== ch) out = downscaleBox(out, cw, ch, tw, th);
+        return encodePng({ data: out, width: tw, height: th, channels: 3 });
+      } catch {
+        captureMode = 'import';
+      }
+    }
     const args = ['-crop', `${w}x${h}+${rx0}+${ry0}`, '+repage'];
-    if (s < 1) args.push('-resize', `${Math.round(w * s)}x${Math.round(h * s)}!`);
+    if (s < 1) args.push('-resize', `${tw}x${th}!`);
     return capture(args);
   }
 
@@ -186,5 +270,17 @@ export async function createX11Executor({ display = ':99', maxEdge = MAX_LONG_ED
     }
   }
 
-  return { screen, real: { width: realW, height: realH }, scale, screenshot, perform, close: inj.close };
+  function close() {
+    inj.close();
+    // The helper is killed without a chance to clean up, so remove its capture file here.
+    if (capturePath) {
+      try { unlinkSync(capturePath); } catch { /* already gone */ }
+    }
+  }
+
+  return {
+    screen, real: { width: realW, height: realH }, scale, screenshot, frame, perform, close,
+    get captureMode() { return captureMode; },
+    capturePath,
+  };
 }
