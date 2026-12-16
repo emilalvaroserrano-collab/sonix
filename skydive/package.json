@@ -1,0 +1,31 @@
+{
+  "name": "sonix-skydive",
+  "version": "0.1.0",
+  "description": "Sonix Skydive: real-time agentic computer-use service (perceive, plan, act, verify)",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "skydive": "src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/cli.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
+    "selenium-webdriver": "^4.55.0"
+  },
+  "optionalDependencies": {
+    "@midscene/web": "^1.20.1"
+  },
+  "overrides": {
+    "playwright": "1.63.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}

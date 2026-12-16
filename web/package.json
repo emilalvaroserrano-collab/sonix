@@ -1,0 +1,29 @@
+{
+  "name": "sonix-skydive-web",
+  "version": "1.0.0",
+  "description": "Sonix Skydive console: drive the agentic computer-use service, with Supertonic TTS as its voice",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:e2e": "node --test --test-concurrency=1 test/console.e2e.mjs test/console-swarm.e2e.mjs test/settings.e2e.mjs"
+  },
+  "keywords": [
+    "agent",
+    "computer-use",
+    "tts",
+    "onnx",
+    "speech-synthesis",
+    "web"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "fft.js": "^4.0.3",
+    "onnxruntime-web": "^1.17.0"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0"
+  }
+}
