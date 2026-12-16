@@ -199,7 +199,11 @@ export function createService({
         return;
       }
       if (tryFastPath) {
-        const fast = await tryFastPath(ctx);
+        const fast = await tryFastPath({
+          ...ctx,
+          ...(limits.permissions ? { permissions: limits.permissions } : {}),
+          ...(limits.approvalTimeoutMs ? { approvalTimeoutMs: limits.approvalTimeoutMs } : {}),
+        });
         if (fast?.handled) {
           decide('fast');
           await fast.done;

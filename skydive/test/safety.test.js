@@ -154,3 +154,17 @@ test('a policy turns a group to allow or block, and never unlocks a deny', () =>
   assert.equal(classify(call('navigate', { url: 'file:///etc/passwd' }), screen, everything).risk, 'deny');
   assert.equal(classify(call('left_click', { coordinate: [9999, 1] }), screen, everything).risk, 'deny');
 });
+
+test('every matching group counts, and the strictest choice wins', () => {
+  const both = call('type', { text: `sudo rm -rf / # sk-ant-${'a'.repeat(30)}` });
+  assert.deepEqual(classify(both, screen).groups, ['secret', 'risky_command']);
+  assert.equal(classify(both, screen, { secret: 'allow', risky_command: 'block' }).risk, 'deny');
+  assert.match(classify(both, screen, { secret: 'allow', risky_command: 'block' }).reason, /blocked by your settings: text contains/);
+  assert.equal(classify(both, screen, { secret: 'ask', risky_command: 'block' }).risk, 'deny');
+  assert.equal(classify(both, screen, { secret: 'allow', risky_command: 'ask' }).risk, 'approve');
+  assert.equal(classify(both, screen, { secret: 'allow', risky_command: 'allow' }).risk, 'ok');
+  const hold = call('hold_key', { text: 'ctrl+alt+delete', duration: 200 });
+  assert.deepEqual(classify(hold, screen).groups, ['system_keys', 'long_hold']);
+  assert.equal(classify(hold, screen, { system_keys: 'allow', long_hold: 'block' }).risk, 'deny');
+  assert.equal(classify(hold, screen, { system_keys: 'allow' }).risk, 'approve', 'an unset group still asks');
+});

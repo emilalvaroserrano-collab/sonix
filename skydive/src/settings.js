@@ -75,20 +75,42 @@ function checkEngine(value, field, { allowAuto }) {
     throw new SettingsError(field, 'must be a provider such as "openai", or "openai:<model>"');
   }
   const text = value.trim();
-  if (allowAuto && text === 'auto') return text;
+  if (allowAuto && text.toLowerCase() === 'auto') return 'auto';
   const i = text.indexOf(':');
-  const provider = i < 0 ? text : text.slice(0, i);
+  const provider = (i < 0 ? text : text.slice(0, i)).toLowerCase(); // as parseEngine reads it
   if (!Object.hasOwn(PROVIDERS, provider)) {
     throw new SettingsError(field, `unknown provider "${provider}"; use one of ${Object.keys(PROVIDERS).join(', ')}${allowAuto ? ', or auto' : ''}`);
   }
   if (i >= 0 && !MODEL_RE.test(text.slice(i + 1))) throw new SettingsError(field, 'the model name has characters a model name cannot have');
-  return text;
+  return i < 0 ? provider : `${provider}:${text.slice(i + 1)}`;
 }
 
 function checkInt(value, field) {
   const [min, max] = LIMITS[field];
   if (!Number.isInteger(value) || value < min || value > max) throw new SettingsError(field, `must be a whole number from ${min} to ${max}`);
   return value;
+}
+
+/** What `value` changes relative to `under`: the only fields a saved file needs to hold. */
+function diffSettings(value, under) {
+  const out = {};
+  for (const key of ['engine', 'maxParallel', 'maxSteps', 'effort', 'approvalTimeoutS']) if (value[key] !== under[key]) out[key] = value[key];
+  for (const [kind, a] of Object.entries(value.agents)) {
+    const u = under.agents[kind];
+    const d = {};
+    if (a.enabled !== u.enabled) d.enabled = a.enabled;
+    if (a.engine !== u.engine) d.engine = a.engine;
+    if (Object.keys(d).length) (out.agents ??= {})[kind] = d;
+  }
+  for (const [group, v] of Object.entries(value.permissions)) if (v !== under.permissions[group]) (out.permissions ??= {})[group] = v;
+  return out;
+}
+
+/** Drop empty agent entries and empty sections left behind by setPath(..., undefined). */
+function prune(o) {
+  for (const [kind, a] of Object.entries(o.agents ?? {})) if (!Object.keys(a).length) delete o.agents[kind];
+  for (const key of ['agents', 'permissions']) if (o[key] && !Object.keys(o[key]).length) delete o[key];
+  return o;
 }
 
 /**
@@ -109,7 +131,8 @@ export function validateSettings(input, { kinds }) {
     if (!isObject(value)) throw new SettingsError(`agents.${kind}`, 'expected an object');
     if (typeof value.enabled !== 'boolean') throw new SettingsError(`agents.${kind}.enabled`, 'must be true or false');
     if (value.enabled && !kinds.includes(kind)) throw new SettingsError(`agents.${kind}.enabled`, 'this agent is not available on this machine');
-    const engine = value.engine === null || value.engine === undefined
+    // An agent's "auto" (accepted by --agent) means the same engine as the main one.
+    const engine = value.engine === null || value.engine === undefined || String(value.engine).trim().toLowerCase() === 'auto'
       ? null : checkEngine(value.engine, `agents.${kind}.engine`, { allowAuto: false });
     agents[kind] = { enabled: value.enabled, engine };
   }
@@ -141,7 +164,16 @@ export function validateSettings(input, { kinds }) {
  *          flags?: Record<string, {value: unknown, flag: string}>, fs?: typeof fs}} opts
  *   `kinds` are the agent kinds this machine can run; `flags` pin fields from the command line.
  */
-export function createSettingsStore({ path: file, kinds, base = {}, flags = {}, fs: io = fs }) {
+export function createSettingsStore({ path: file, kinds, base = {}, flags: rawFlags = {}, fs: io = fs }) {
+  // Flag values are compared with saved ones, so they get the same normalisation.
+  const flags = Object.fromEntries(Object.entries(rawFlags).map(([field, f]) => {
+    if (field === 'engine') return [field, { ...f, value: checkEngine(f.value, field, { allowAuto: true }) }];
+    if (/^agents\.\w+\.engine$/.test(field)) {
+      const auto = typeof f.value === 'string' && f.value.trim().toLowerCase() === 'auto';
+      return [field, { ...f, value: auto ? null : checkEngine(f.value, field, { allowAuto: false }) }];
+    }
+    return [field, f];
+  }));
   const below = merge(DEFAULT_SETTINGS, base);
   let saved = {};
   let fileError = null;
@@ -167,7 +199,16 @@ export function createSettingsStore({ path: file, kinds, base = {}, flags = {}, 
     for (const kind of AGENT_KINDS) if (!kinds.includes(kind) && s.agents[kind]) s.agents[kind].enabled = false;
     return validateSettings(s, { kinds: AGENT_KINDS });
   };
-  let current = compute();
+  let current;
+  try {
+    current = compute();
+  } catch (err) {
+    // A file valid on its own can still leave nothing this machine runs: skip it, never fail to start.
+    if (err.name !== 'SettingsError' || !Object.keys(saved).length) throw err;
+    fileError = `ignored the settings file: ${file}: ${err.message}`;
+    saved = {};
+    current = compute();
+  }
 
   function write(data) {
     const tmp = `${file}.${process.pid}.tmp`;
@@ -199,8 +240,14 @@ export function createSettingsStore({ path: file, kinds, base = {}, flags = {}, 
         }
       }
       const clean = validateSettings(candidate, { kinds });
-      const toFile = structuredClone(clean);
+      // Only what differs from the defaults and --config goes in the file, so later --config
+      // edits still apply. Flag values and this machine's missing agents keep the file's own value.
+      const toFile = diffSettings(clean, validateSettings(below, { kinds: AGENT_KINDS }));
       for (const field of Object.keys(flags)) setPath(toFile, field, getPath(saved, field));
+      for (const kind of AGENT_KINDS) {
+        if (!kinds.includes(kind)) setPath(toFile, `agents.${kind}.enabled`, getPath(saved, `agents.${kind}.enabled`));
+      }
+      prune(toFile);
       write(toFile);
       saved = toFile;
       fileError = null;

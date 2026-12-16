@@ -204,3 +204,25 @@ test('typed text that is visible afterwards verifies; text that is not ends as a
   assert.equal(res.status, 'failed');
   assert.ok(badCtx.events.some((e) => e.type === 'error' && /typed text not visible/.test(e.message)));
 });
+
+test('instant commands honour the run permissions and approval wait', async () => {
+  let asked = 0;
+  const executor = createRecordingExecutor({ screen });
+  const out = await runFastPath({
+    instruction: 'press control+alt+delete', executor, emit: () => {}, signal: new AbortController().signal,
+    requestApproval: async () => { asked++; return true; }, perception: { analyze: async () => scene() },
+    permissions: { system_keys: 'block' },
+  });
+  assert.equal((await out.done).status, 'failed');
+  assert.equal(asked, 0, 'blocked, not asked');
+  assert.equal(executor.log.length, 0);
+
+  const slow = await runFastPath({
+    instruction: 'press control+alt+delete', executor, emit: () => {}, signal: new AbortController().signal,
+    requestApproval: () => new Promise(() => {}), perception: { analyze: async () => scene() },
+    approvalTimeoutMs: 30,
+  });
+  const started = Date.now();
+  assert.equal((await slow.done).status, 'failed');
+  assert.ok(Date.now() - started < 2000, 'the run’s approval wait applies');
+});

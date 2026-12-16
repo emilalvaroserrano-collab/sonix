@@ -133,8 +133,11 @@ test('reset to defaults restores Ask everywhere after Save', async () => {
   assert.equal(saved().permissions.risky_command, 'block', 'nothing is saved until Save');
   await page.click('#saveBtn');
   await page.locator('#saveStatus', { hasText: 'Saved' }).waitFor({ timeout: 5000 });
-  assert.equal(saved().permissions.risky_command, 'ask');
-  assert.equal(saved().maxSteps, 50);
+  assert.deepEqual(saved(), {}, 'all defaults again, so the file holds no changes');
+  await page.reload();
+  await page.locator('#status[data-kind="ok"]').waitFor({ timeout: 10000 });
+  assert.equal(await checkedPerm('risky_command'), 'ask');
+  assert.equal(await page.locator('#maxSteps').inputValue(), '50');
 });
 
 test('without the token the page says how to get one', async () => {

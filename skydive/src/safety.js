@@ -80,7 +80,22 @@ function riskyKeys(text) {
 
 const ok = () => ({ risk: 'ok' });
 const deny = (reason) => ({ risk: 'deny', reason });
-const approve = (reason, group) => ({ risk: 'approve', reason, group });
+/**
+ * An approve verdict for every group that matched, as [group, reason] pairs. Each group's own
+ * setting is applied later, and the strictest one wins, so allowing one group can never let
+ * through text that another, blocked group also caught.
+ */
+function approveAll(hits) {
+  if (!hits.length) return { risk: 'ok' };
+  return {
+    risk: 'approve',
+    reason: hits.map(([, r]) => r).join('; '),
+    group: hits[0][0],
+    groups: hits.map(([g]) => g),
+    reasons: Object.fromEntries(hits),
+  };
+}
+const approve = (reason, group) => approveAll([[group, reason]]);
 
 /** The "ask" groups a user may set to allow, ask or block. Deny rules are not among them. */
 export const PERMISSION_GROUPS = [
@@ -99,12 +114,16 @@ export const LOCKED_RULES = [
   'Malformed actions: bad coordinates, durations over 300 s, text over 10,000 characters',
 ];
 
-/** Apply a user's permissions to an approve verdict; deny and ok pass through unchanged. */
+/**
+ * Apply a user's permissions to an approve verdict; deny and ok pass through unchanged. With
+ * several groups, any block refuses, any ask asks, and only all-allow runs without asking.
+ */
 function applyPolicy(verdict, permissions) {
   if (verdict.risk !== 'approve' || !permissions) return verdict;
-  const choice = permissions[verdict.group];
-  if (choice === 'allow') return { risk: 'ok', group: verdict.group };
-  if (choice === 'block') return { risk: 'deny', reason: `blocked by your settings: ${verdict.reason}`, group: verdict.group };
+  const choice = (g) => permissions[g] ?? 'ask';
+  const blocked = verdict.groups.find((g) => choice(g) === 'block');
+  if (blocked) return { risk: 'deny', reason: `blocked by your settings: ${verdict.reasons[blocked]}`, group: blocked };
+  if (verdict.groups.every((g) => choice(g) === 'allow')) return { risk: 'ok', group: verdict.group };
   return verdict;
 }
 
@@ -209,9 +228,11 @@ function classifyRaw(call, screen) {
       if (typeof input.text !== 'string') return deny('type requires text');
       if (input.text.length > MAX_TYPE_CHARS) return deny('text too long');
       const secret = firstMatch(SECRET_TEXT, input.text);
-      if (secret) return approve(`text looks like a ${secret}`, 'secret');
       const risky = firstMatch(RISKY_TEXT, input.text);
-      return risky ? approve(`text contains ${risky}`, 'risky_command') : ok();
+      return approveAll([
+        ...(secret ? [['secret', `text looks like a ${secret}`]] : []),
+        ...(risky ? [['risky_command', `text contains ${risky}`]] : []),
+      ]);
     }
     case 'key': {
       if (typeof input.text !== 'string' || !input.text.trim()) return deny('key requires text');
@@ -226,8 +247,10 @@ function classifyRaw(call, screen) {
       const bad = checkDuration(input.duration, MAX_WAIT_S);
       if (bad) return bad;
       const risky = riskyKeys(input.text);
-      if (risky) return approve(risky, 'system_keys');
-      return input.duration > HOLD_APPROVAL_S ? approve(`holds a key for ${input.duration}s`, 'long_hold') : ok();
+      return approveAll([
+        ...(risky ? [['system_keys', risky]] : []),
+        ...(input.duration > HOLD_APPROVAL_S ? [['long_hold', `holds a key for ${input.duration}s`]] : []),
+      ]);
     }
     case 'wait':
       return checkDuration(input.duration, MAX_WAIT_S) ?? ok();

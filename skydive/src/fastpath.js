@@ -95,7 +95,7 @@ export function resolveCommand(cmd, scene) {
  * Try to handle `instruction` locally. Resolves quickly with {handled:false, reason} or with
  * {handled:true, done} where `done` is the running loop's promise.
  */
-export async function runFastPath({ instruction, executor, perception, emit, signal, requestApproval }) {
+export async function runFastPath({ instruction, executor, perception, emit, signal, requestApproval, permissions, approvalTimeoutMs }) {
   const cmd = parseCommand(instruction);
   if (!cmd) return { handled: false, reason: 'not an instant command' };
 
@@ -134,6 +134,8 @@ export async function runFastPath({ instruction, executor, perception, emit, sig
   };
   const done = runAgent({
     instruction, provider, executor, signal, requestApproval,
+    ...(permissions ? { permissions } : {}),
+    ...(approvalTimeoutMs ? { approvalTimeoutMs } : {}),
     emit: (e) => emit(e.type === 'run_start' ? { ...e, mode: 'fast' } : e),
     maxSteps: 1,
     annotateShot: async (png, { forModel = false } = {}) => {

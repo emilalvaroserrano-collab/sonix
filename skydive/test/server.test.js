@@ -425,3 +425,14 @@ test('settings routes need the access token', async () => {
   assert.equal((await put(`${base}/settings`, { settings: { maxSteps: 20 } })).status, 401);
   assert.equal((await fetch(`${base}/settings`, { headers: { 'x-skydive-token': 'tok-123456789' } })).status, 200);
 });
+
+test('the fast path gets the run snapshot: permissions and approval wait', async () => {
+  const settings = newStore();
+  settings.save({ permissions: { risky_command: 'block' }, approvalTimeoutS: 15 });
+  let seen = null;
+  const base = await start([step([], '', true)], { settings, tryFastPath: async (ctx) => { seen = ctx; return { handled: false }; } });
+  await post(`${base}/run`, { instruction: 'press enter' });
+  await collect(base, (e) => e.type === 'done');
+  assert.deepEqual(seen.permissions, settings.get().permissions);
+  assert.equal(seen.approvalTimeoutMs, 15000);
+});

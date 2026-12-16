@@ -118,3 +118,38 @@ test('validateSettings returns a complete object from a complete input', () => {
   const v = validateSettings(structuredClone(DEFAULT_SETTINGS), { kinds: KINDS });
   assert.deepEqual(v, DEFAULT_SETTINGS);
 });
+
+test('engine text is read the way --engine is: any case, and auto for an agent means same as main', () => {
+  const s = store({ base: { engine: 'OpenAI:gpt-5', agents: { desktop: { engine: 'auto' }, playwright: { engine: 'Claude' } } } });
+  assert.equal(s.get().engine, 'openai:gpt-5');
+  assert.equal(s.get().agents.desktop.engine, null);
+  assert.equal(s.get().agents.playwright.engine, 'claude');
+  const f = store({ flags: { engine: { value: 'Gemini', flag: '--engine Gemini' } } });
+  assert.equal(f.get().engine, 'gemini');
+  f.save({ maxSteps: 20 }); // the locked engine, sent back unchanged, is still accepted
+  assert.equal(f.get().maxSteps, 20);
+});
+
+test('a valid file that leaves no agent this machine can run is skipped, not fatal', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'settings.json');
+  writeFileSync(file, JSON.stringify({ agents: { desktop: { enabled: false }, selenium: { enabled: true } } }));
+  const s = createSettingsStore({ path: file, kinds: ['desktop'] }); // e.g. --scripted, or no browser here
+  assert.match(s.fileError, /settings\.json.*at least one agent/);
+  assert.equal(s.get().agents.desktop.enabled, true);
+});
+
+test('the file keeps only what you changed, so --config edits and other machines still count', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'settings.json');
+  const s = createSettingsStore({ path: file, kinds: ['desktop', 'playwright'], base: { maxParallel: 5 } });
+  s.save({ maxSteps: 20 });
+  const written = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(written, { maxSteps: 20 });
+  const later = createSettingsStore({ path: file, kinds: KINDS, base: { maxParallel: 6 } });
+  assert.equal(later.get().maxParallel, 6, 'a --config change still applies');
+  assert.equal(later.get().maxSteps, 20);
+  assert.equal(later.get().agents.selenium.enabled, true, 'this machine did not stamp selenium off');
+  later.save({ maxParallel: 6, permissions: { secret: 'block' } });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { maxSteps: 20, permissions: { secret: 'block' } });
+});
