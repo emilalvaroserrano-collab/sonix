@@ -42,7 +42,9 @@ cp -R "$ROOT/skydive/src" "$ROOT/skydive/package.json" "$RES/skydive/"
   && npm install --no-save --no-audit --no-fund --no-package-lock "playwright@$PLAYWRIGHT_VERSION")
 
 echo "==> Console"
-(cd "$ROOT/web" && npm ci --no-audit --no-fund && npm run build)
+# The repository ignores lockfiles, so install from package.json unless a lockfile is present.
+if [ -f "$ROOT/web/package-lock.json" ]; then WEB_INSTALL=ci; else WEB_INSTALL=install; fi
+(cd "$ROOT/web" && npm "$WEB_INSTALL" --no-audit --no-fund && npm run build)
 cp -R "$ROOT/web/dist" "$RES/web"
 
 echo "==> Sign (ad hoc) and zip"
