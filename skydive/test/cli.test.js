@@ -93,3 +93,41 @@ test('cli exits 2 with a clear message when a flag value is out of range', async
   assert.equal(code, 2);
   assert.match(err, /maxSteps/);
 });
+
+test('--browser-only serves runs on a headless browser, in no-touch mode, without a desktop agent', async (t) => {
+  try { (await import('../src/executors/playwright.js')).loadPlaywright(); } catch { t.skip('Playwright is not installed'); return; }
+  const { startTestSite } = await import('./fixtures/test-site.js');
+  const site = await startTestSite();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'skydive-bo-'));
+  const script = path.join(dir, 'steps.json');
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(script, JSON.stringify([
+    { calls: [{ id: 'n', name: 'navigate', input: { url: site.url } }], text: 'Opening the page.' },
+    { calls: [{ id: 's', name: 'screenshot', input: {} }] },
+    { done: true, text: 'Opened it.' },
+  ]));
+  const env = { ...process.env, SKYDIVE_SETTINGS: path.join(dir, 'settings.json') };
+  const { proc, base, token } = await startCli(['--browser-only', '--scripted', script, '--port', '0'], env);
+  try {
+    const health = await (await fetch(`${base}/health`)).json();
+    assert.equal(health.executor, 'browser');
+    assert.equal(health.perception, null);
+    assert.ok(!health.agents.some((a) => a.kind === 'desktop' || a.kind === 'browser_use'));
+    const auth = { 'x-skydive-token': token };
+    const settings = await (await fetch(`${base}/settings`, { headers: auth })).json();
+    assert.equal(settings.settings.runMode, 'no-touch');
+    const res = await fetch(`${base}/run`, { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify({ instruction: 'open the test page' }) });
+    assert.equal(res.status, 202);
+    const events = await fetch(`${base}/events?token=${token}`);
+    const reader = events.body.getReader();
+    let text = '';
+    while (!/event: (done|error)/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+    reader.cancel();
+    assert.match(text, /event: done/);
+    assert.doesNotMatch(text, /"isError":true/);
+  } finally {
+    proc.kill('SIGTERM');
+    await once(proc, 'exit');
+    await site.close();
+  }
+});

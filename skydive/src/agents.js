@@ -28,7 +28,7 @@ const NO_CLAUDE = new Set(['midscene']);
 /** Agents with their own model loop: a plan engine (a whole CLI agent) can't drive them. */
 const NO_PLAN = new Set(['midscene', 'browser_use']);
 
-const CLICK_ELEMENT = {
+export const CLICK_ELEMENT = {
   name: 'click_element',
   description:
     'Click a page element by the id shown in the "Detected elements" list that accompanies screenshots. ' +

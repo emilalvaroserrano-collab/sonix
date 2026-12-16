@@ -22,7 +22,8 @@ import { createDesktopRealtime } from './realtime.js';
 import { loadConfig } from './config.js';
 import { createSettingsStore, settingsPath } from './settings.js';
 import { AGENT_KINDS, runSwarm } from './swarm.js';
-import { buildAgents, resolveAgentEngines } from './agents.js';
+import { CLICK_ELEMENT, buildAgents, createBrowserGrounding, resolveAgentEngines } from './agents.js';
+import { BROWSER_TOOLS } from './executors/browser-common.js';
 
 const { values: opt } = parseArgs({
   options: {
@@ -43,6 +44,7 @@ const { values: opt } = parseArgs({
     'no-perception': { type: 'boolean', default: false },
     scripted: { type: 'string' },
     recording: { type: 'boolean', default: false },
+    'browser-only': { type: 'boolean', default: process.platform === 'darwin' },
     help: { type: 'boolean', default: false },
   },
   strict: true,
@@ -67,7 +69,9 @@ if (opt.help) {
   --perception-url U  local perception service (default http://127.0.0.1:8788)
   --no-perception     run on screenshots alone
   --scripted FILE     replay scripted steps instead of calling a model
-  --recording         record actions instead of touching a display`);
+  --recording         record actions instead of touching a display
+  --browser-only      no display: runs use a headless browser, never your screen, in no-touch
+                      mode by default (the default on macOS)`);
   process.exit(0);
 }
 
@@ -103,14 +107,26 @@ if (opt['max-parallel'] !== undefined) flags.maxParallel = { value: cliConfig.ma
 if (opt['max-steps'] !== undefined) flags.maxSteps = { value: Number(opt['max-steps']), flag: `--max-steps ${opt['max-steps']}` };
 if (opt.effort !== undefined) flags.effort = { value: opt.effort, flag: `--effort ${opt.effort}` };
 
+const browserOnly = opt['browser-only'] && !opt.recording;
+if (browserOnly) {
+  // No display to drive: single runs use one headless browser, and no-touch is the default mode.
+  base.runMode = 'no-touch';
+  try {
+    (await import('./executors/playwright.js')).loadPlaywright();
+  } catch (err) {
+    exitWith(`--browser-only needs Playwright and its Chromium: ${err.message}`);
+  }
+}
 const baseExecutor = opt.recording
   ? createRecordingExecutor({ screen: { width: 1280, height: 800 } })
-  : await createX11Executor({ display: opt.display });
+  : browserOnly
+    ? await (await import('./executors/playwright.js')).createPlaywrightExecutor({ headless: !opt.headed })
+    : await createX11Executor({ display: opt.display });
 const realtime = createDesktopRealtime({ executor: baseExecutor });
 const executor = realtime?.executor ?? baseExecutor;
 
 async function probePerception() {
-  if (opt['no-perception']) return null;
+  if (opt['no-perception'] || browserOnly) return null;
   const url = opt['perception-url'];
   try {
     const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) });
@@ -124,27 +140,29 @@ const perception = perceptionInfo
   ? createPerceptionClient({ url: perceptionInfo.url })
   : { analyze: async () => null }; // targeted instant commands fall back to the agent
 const grounding = perceptionInfo ? createGrounding({ perception, executor }) : null;
-const desktopTools = grounding ? GROUNDING_TOOLS : [];
+const desktopTools = browserOnly ? [...BROWSER_TOOLS, CLICK_ELEMENT] : grounding ? GROUNDING_TOOLS : [];
+const browserGrounding = browserOnly ? createBrowserGrounding(executor) : null;
 
 /** Desktop loop options: grounding plus the real-time settle and stale checks. */
-const desktopRunOptions = (ctx) => ({
+const desktopRunOptions = (ctx) => (browserOnly ? { ...browserGrounding } : {
   ...(grounding ? grounding(ctx) : {}),
   ...(realtime ? { settle: realtime.settle, isStale: realtime.isStale } : {}),
 });
 
 // --- agent kinds this machine can run, the settings store, engines and the swarm ---
 
-const kinds = ['desktop'];
+// Browser-only: the single-run executor is a browser, so the swarm has no desktop agent.
+const kinds = browserOnly ? ['playwright'] : ['desktop'];
 let browserFactories = {};
 let runBrowserUse = null;
 let runMidscene = null;
 if (!opt.scripted) {
   const { loadPlaywright } = await import('./executors/playwright.js');
   let hasPlaywright = false;
-  try { loadPlaywright(); hasPlaywright = true; kinds.push('playwright'); } catch { /* reported in /health */ }
+  try { loadPlaywright(); hasPlaywright = true; if (!kinds.includes('playwright')) kinds.push('playwright'); } catch { /* reported in /health */ }
   const chromedriver = env.SKYDIVE_CHROMEDRIVER ?? fileURLToPath(new URL('../.cache/chromedriver/chromedriver', import.meta.url));
   if (existsSync(chromedriver)) kinds.push('selenium');
-  kinds.push('browser_use'); // off unless the settings or --allow-browser-use turn it on
+  if (!browserOnly) kinds.push('browser_use'); // off unless the settings or --allow-browser-use turn it on
   if (hasPlaywright) {
     try {
       const midscene = await import('./agents/midscene.js');
@@ -161,7 +179,7 @@ if (!opt.scripted) {
     selenium: async () => (await import('./executors/selenium.js')).createSeleniumExecutor({ headless, chromedriverPath: chromedriver }),
   };
   runBrowserUse = async (o) => (await import('./agents/browser-use.js')).runBrowserUseAgent({ ...o, python: browserUsePython, headless });
-  if (opt['allow-browser-use']) flags['agents.browser_use.enabled'] = { value: true, flag: '--allow-browser-use' };
+  if (opt['allow-browser-use'] && !browserOnly) flags['agents.browser_use.enabled'] = { value: true, flag: '--allow-browser-use' };
 }
 
 let store;
@@ -268,8 +286,8 @@ const service = createService({
     let engine = null;
     try { if (resolveEngine) { const e = resolveEngine(); engine = `${e.provider}:${e.model}`; } } catch { /* none available */ }
     return {
-      executor: opt.recording ? 'recording' : 'x11',
-      display: opt.recording ? null : opt.display,
+      executor: opt.recording ? 'recording' : browserOnly ? 'browser' : 'x11',
+      display: opt.recording || browserOnly ? null : opt.display,
       capture: baseExecutor.captureMode ?? null,
       provider: opt.scripted ? 'scripted' : engine?.split(':')[0] ?? null,
       engine,
@@ -282,7 +300,7 @@ const service = createService({
 });
 
 const { port } = await service.listen(Number(opt.port));
-console.log(`Sonix Skydive listening on http://127.0.0.1:${port} (${opt.recording ? 'recording executor' : `display ${opt.display}`})`);
+console.log(`Sonix Skydive listening on http://127.0.0.1:${port} (${opt.recording ? 'recording executor' : browserOnly ? 'headless browser, no-touch by default' : `display ${opt.display}`})`);
 console.log(`Open the console with this link (it carries the access token): ${opt.origin?.[0] ?? 'http://localhost:3000'}/#token=${token}`);
 
 const shutdown = async () => {
