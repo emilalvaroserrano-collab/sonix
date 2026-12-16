@@ -141,6 +141,7 @@ function linkedController(parent) {
  *   maxParallel?: number,
  *   approvalTimeoutMs?: number,
  *   maxSteps?: number,
+ *   permissions?: Record<string, 'allow'|'ask'|'block'>,
  * }} opts
  * @returns {Promise<{status: 'done'|'stopped'|'failed', results: Record<string, {status: string, summary: string}>, report: string}>}
  */
@@ -154,6 +155,7 @@ export async function runSwarm({
   maxParallel = 3,
   approvalTimeoutMs,
   maxSteps,
+  permissions,
 }) {
   const emit = (e) => rawEmit({ t: Date.now(), ...e });
   emit({ type: 'swarm_planning' }); // before the planner call, so clients can offer Stop at once
@@ -221,6 +223,7 @@ export async function runSwarm({
           requestApproval: (call, reason) => requestApproval(call, reason, { taskId: t.id, agent: t.agent }),
           ...(approvalTimeoutMs ? { approvalTimeoutMs } : {}),
           ...(maxSteps ? { maxSteps } : {}),
+          ...(permissions ? { permissions } : {}),
           ...(agent.runOptions ? agent.runOptions(ctx) : {}),
         });
         status = out.status;

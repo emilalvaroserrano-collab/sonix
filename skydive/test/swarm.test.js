@@ -402,3 +402,25 @@ test('external agents are told their task id', async () => {
   await run;
   assert.deepEqual(ids, ['x1']);
 });
+
+test('permissions reach every loop task', async () => {
+  const executor = createRecordingExecutor({ screen });
+  const providers = [];
+  const agent = {
+    description: 'desktop agent', executor,
+    makeProvider() {
+      const p = createScriptedProvider([step([call('c1', 'type', { text: 'sudo reboot' })], 'typing'), step([], 'done', true)]);
+      providers.push(p);
+      return p;
+    },
+  };
+  let asked = 0;
+  const { run } = harness({
+    tasks: [task('a', 'desktop')], agents: { desktop: agent },
+    permissions: { risky_command: 'block' }, requestApproval: async () => { asked++; return true; },
+  });
+  await run;
+  assert.equal(asked, 0);
+  assert.equal(executor.log.length, 0);
+  assert.match(providers[0].received[0][0].text, /blocked by your settings/);
+});

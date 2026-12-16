@@ -62,6 +62,7 @@ function awaitApproval(requestApproval, call, reason, signal, timeoutMs) {
  *   isStale?: (opts: {signal: AbortSignal}) => Promise<boolean>|boolean,
  *   takeSteer?: () => string[],
  *   escalateOnError?: boolean,
+ *   permissions?: Record<string, 'allow'|'ask'|'block'>,
  * }} opts
  *
  * Real-time options (all off when absent):
@@ -92,6 +93,7 @@ export async function runAgent({
   isStale,
   takeSteer,
   escalateOnError = true,
+  permissions,
 }) {
   const emit = (e) => rawEmit({ ...e, t: Date.now() });
   const checkStop = () => { if (signal.aborted) throw new Stopped(); };
@@ -124,7 +126,7 @@ export async function runAgent({
   async function execute(call) {
     const prepared = await prepareCall(call);
     if (prepared && 'result' in prepared) return prepared.result;
-    const verdict = classify(prepared, executor.screen);
+    const verdict = classify(prepared, executor.screen, permissions);
     if (verdict.risk === 'deny') {
       return { id: call.id, isError: true, text: `Denied by the Skydive safety gate: ${verdict.reason}.` };
     }

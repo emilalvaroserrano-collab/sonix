@@ -80,7 +80,33 @@ function riskyKeys(text) {
 
 const ok = () => ({ risk: 'ok' });
 const deny = (reason) => ({ risk: 'deny', reason });
-const approve = (reason) => ({ risk: 'approve', reason });
+const approve = (reason, group) => ({ risk: 'approve', reason, group });
+
+/** The "ask" groups a user may set to allow, ask or block. Deny rules are not among them. */
+export const PERMISSION_GROUPS = [
+  { id: 'risky_command', label: 'Risky commands', description: 'Typing text such as sudo, rm -rf, a download piped into a shell, a disk format or a reboot.' },
+  { id: 'secret', label: 'Secrets', description: 'Typing text that looks like an API key, an access token or a private key.' },
+  { id: 'system_keys', label: 'System key combinations', description: 'Keys such as Ctrl+Alt+Delete, the session lock, or kernel SysRq.' },
+  { id: 'long_hold', label: 'Long key holds', description: 'Holding a key down for more than 10 seconds.' },
+];
+
+/** What the gate always refuses, whatever the settings say. */
+export const LOCKED_RULES = [
+  'Opening anything but web pages (file:, javascript:, data:, chrome: and the like)',
+  'Link-local and cloud metadata addresses, and URLs with a password in them',
+  'Clicks, drags and zooms outside the screen',
+  'Tools the gate does not know',
+  'Malformed actions: bad coordinates, durations over 300 s, text over 10,000 characters',
+];
+
+/** Apply a user's permissions to an approve verdict; deny and ok pass through unchanged. */
+function applyPolicy(verdict, permissions) {
+  if (verdict.risk !== 'approve' || !permissions) return verdict;
+  const choice = permissions[verdict.group];
+  if (choice === 'allow') return { risk: 'ok', group: verdict.group };
+  if (choice === 'block') return { risk: 'deny', reason: `blocked by your settings: ${verdict.reason}`, group: verdict.group };
+  return verdict;
+}
 
 function isPoint(p) {
   return Array.isArray(p) && p.length === 2 && p.every((v) => typeof v === 'number' && Number.isFinite(v));
@@ -137,9 +163,14 @@ function classifyBrowser(name, input) {
  * Classify one model-requested action.
  * @param {import('./types.js').ToolCall} call
  * @param {{width: number, height: number}} screen  Model-space screen size.
- * @returns {{risk: 'ok'|'approve'|'deny', reason?: string}}
+ * @param {Record<string, 'allow'|'ask'|'block'>} [permissions]  The run's choice per PERMISSION_GROUPS id.
+ * @returns {{risk: 'ok'|'approve'|'deny', reason?: string, group?: string}}
  */
-export function classify(call, screen) {
+export function classify(call, screen, permissions) {
+  return applyPolicy(classifyRaw(call, screen), permissions);
+}
+
+function classifyRaw(call, screen) {
   const name = call?.name;
   const input = call?.input && typeof call.input === 'object' ? call.input : {};
   if (BROWSER_TOOL_NAMES.has(name)) return classifyBrowser(name, input);
@@ -178,9 +209,9 @@ export function classify(call, screen) {
       if (typeof input.text !== 'string') return deny('type requires text');
       if (input.text.length > MAX_TYPE_CHARS) return deny('text too long');
       const secret = firstMatch(SECRET_TEXT, input.text);
-      if (secret) return approve(`text looks like a ${secret}`);
+      if (secret) return approve(`text looks like a ${secret}`, 'secret');
       const risky = firstMatch(RISKY_TEXT, input.text);
-      return risky ? approve(`text contains ${risky}`) : ok();
+      return risky ? approve(`text contains ${risky}`, 'risky_command') : ok();
     }
     case 'key': {
       if (typeof input.text !== 'string' || !input.text.trim()) return deny('key requires text');
@@ -188,15 +219,15 @@ export function classify(call, screen) {
         return deny('repeat must be 1..100');
       }
       const risky = riskyKeys(input.text);
-      return risky ? approve(risky) : ok();
+      return risky ? approve(risky, 'system_keys') : ok();
     }
     case 'hold_key': {
       if (typeof input.text !== 'string' || !input.text.trim()) return deny('hold_key requires text');
       const bad = checkDuration(input.duration, MAX_WAIT_S);
       if (bad) return bad;
       const risky = riskyKeys(input.text);
-      if (risky) return approve(risky);
-      return input.duration > HOLD_APPROVAL_S ? approve(`holds a key for ${input.duration}s`) : ok();
+      if (risky) return approve(risky, 'system_keys');
+      return input.duration > HOLD_APPROVAL_S ? approve(`holds a key for ${input.duration}s`, 'long_hold') : ok();
     }
     case 'wait':
       return checkDuration(input.duration, MAX_WAIT_S) ?? ok();

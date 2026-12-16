@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, KNOWN_TOOLS } from '../src/safety.js';
+import { classify, KNOWN_TOOLS, PERMISSION_GROUPS, LOCKED_RULES } from '../src/safety.js';
 
 const screen = { width: 1280, height: 800 };
 const call = (name, input = {}) => ({ id: 't1', name, input });
@@ -131,4 +131,26 @@ test('navigate refuses link-local and cloud metadata addresses in any spelling, 
 
 test('browser go_back is ok', () => {
   assert.equal(risk(call('go_back', {})), 'ok');
+});
+
+test('approve verdicts carry their permission group', () => {
+  assert.equal(classify(call('type', { text: 'sudo ls' }), screen).group, 'risky_command');
+  assert.equal(classify(call('type', { text: `sk-ant-${'a'.repeat(30)}` }), screen).group, 'secret');
+  assert.equal(classify(call('key', { text: 'ctrl+alt+delete' }), screen).group, 'system_keys');
+  assert.equal(classify(call('hold_key', { text: 'a', duration: 30 }), screen).group, 'long_hold');
+  assert.deepEqual(PERMISSION_GROUPS.map((g) => g.id), ['risky_command', 'secret', 'system_keys', 'long_hold']);
+  for (const g of PERMISSION_GROUPS) assert.ok(g.label && g.description, g.id);
+  assert.ok(LOCKED_RULES.length >= 5);
+});
+
+test('a policy turns a group to allow or block, and never unlocks a deny', () => {
+  assert.equal(classify(call('type', { text: 'sudo ls' }), screen, { risky_command: 'allow' }).risk, 'ok');
+  const blocked = classify(call('type', { text: `sk-ant-${'a'.repeat(30)}` }), screen, { secret: 'block' });
+  assert.equal(blocked.risk, 'deny');
+  assert.match(blocked.reason, /blocked by your settings/);
+  assert.equal(classify(call('type', { text: 'sudo ls' }), screen, { risky_command: 'ask' }).risk, 'approve');
+  assert.equal(classify(call('type', { text: 'sudo ls' }), screen, { secret: 'allow' }).risk, 'approve');
+  const everything = { risky_command: 'allow', secret: 'allow', system_keys: 'allow', long_hold: 'allow' };
+  assert.equal(classify(call('navigate', { url: 'file:///etc/passwd' }), screen, everything).risk, 'deny');
+  assert.equal(classify(call('left_click', { coordinate: [9999, 1] }), screen, everything).risk, 'deny');
 });

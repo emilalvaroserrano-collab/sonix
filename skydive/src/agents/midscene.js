@@ -167,7 +167,7 @@ function toToolCall(id, action, param) {
  * loop returns a denied result), and the model decides how to go on. `state.denial` keeps the
  * last block so a failed run's summary can say why.
  */
-export function createGate({ send, signal, requestApproval, approvalTimeoutMs, state }) {
+export function createGate({ send, signal, requestApproval, approvalTimeoutMs, state, permissions }) {
   let n = 0;
   const block = (call, reason) => {
     const message = `Denied by the Skydive safety gate: ${reason}.`;
@@ -188,7 +188,7 @@ export function createGate({ send, signal, requestApproval, approvalTimeoutMs, s
     }
     const call = toToolCall(id, action, param);
     if (!call) return;
-    const verdict = classify(call, VIEWPORT);
+    const verdict = classify(call, VIEWPORT, permissions);
     if (verdict.risk === 'deny') block(call, verdict.reason);
     if (verdict.risk === 'approve') {
       if (!requestApproval) block(call, `${verdict.reason}, and no approver is available`);
@@ -222,14 +222,14 @@ const withTimeout = (promise, ms) =>
  *   goal: string, engine: import('../types.js').Engine, env?: Record<string, string|undefined>,
  *   emit?: (event: object) => void, signal?: AbortSignal, startUrl?: string, headless?: boolean,
  *   check?: string, requestApproval?: (call: import('../types.js').ToolCall, reason: string) => Promise<boolean>,
- *   approvalTimeoutMs?: number, family?: string, runDir?: string,
+ *   approvalTimeoutMs?: number, permissions?: Record<string, 'allow'|'ask'|'block'>, family?: string, runDir?: string,
  *   importer?: (spec: string) => Promise<any>, playwright?: {chromium: {launch: Function}},
  * }} opts
  * @returns {Promise<{status: 'done'|'failed'|'stopped', summary: string, verified?: boolean}>}
  */
 export async function runMidsceneAgent({
   goal, engine, env = process.env, emit = () => {}, signal, startUrl = 'about:blank', headless = true, check,
-  requestApproval, approvalTimeoutMs = APPROVAL_TIMEOUT_MS, family, runDir, importer, playwright,
+  requestApproval, approvalTimeoutMs = APPROVAL_TIMEOUT_MS, permissions, family, runDir, importer, playwright,
 }) {
   const send = (e) => emit({ ...e, t: Date.now() });
   const stopped = { status: 'stopped', summary: 'Stopped.' };
@@ -263,7 +263,7 @@ export async function runMidsceneAgent({
     agent = new lib.PlaywrightAgent(page, {
       ...agentOptions(modelConfig),
       onTaskStartTip: (tip) => send({ type: 'plan', text: tip }),
-      beforeInvokeAction: createGate({ send, signal, requestApproval, approvalTimeoutMs, state }),
+      beforeInvokeAction: createGate({ send, signal, requestApproval, approvalTimeoutMs, state, permissions }),
     });
     const message = await agent.aiAct(goal, { abortSignal: signal });
     let summary = typeof message === 'string' && message.trim() ? message.trim() : 'Midscene finished the task.';

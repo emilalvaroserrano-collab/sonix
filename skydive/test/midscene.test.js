@@ -323,3 +323,8 @@ test('the Midscene gate refuses navigation the safety gate denies, such as cloud
   assert.equal(sent.filter((e) => e.type === 'denied').length, 2);
   await gate('Navigate', { url: 'https://example.com/' });
 });
+
+test('the Midscene gate honours permissions', async () => {
+  const gate = createGate({ send: () => {}, signal: new AbortController().signal, requestApproval: async () => true, approvalTimeoutMs: 1000, state: {}, permissions: { risky_command: 'block' } });
+  await assert.rejects(Promise.resolve().then(() => gate('Input', { value: 'sudo reboot' })), /blocked by your settings/);
+});

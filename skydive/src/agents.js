@@ -123,6 +123,7 @@ function approveStart({ requestApproval, emit, signal, taskId, agent, goal, reas
  *   onDelta?: (agent: string) => (text: string) => void,
  *   takeSteer?: () => () => string[],
  *   approvalTimeoutMs?: number,
+ *   permissions?: Record<string, 'allow'|'ask'|'block'>,
  *   env?: object,
  * }} opts
  */
@@ -139,6 +140,7 @@ export function buildAgents({
   onDelta,
   takeSteer,
   approvalTimeoutMs = APPROVAL_TIMEOUT_MS,
+  permissions,
   env = process.env,
 }) {
   const agents = {};
@@ -183,7 +185,7 @@ export function buildAgents({
       agents.midscene = {
         description,
         run: ({ goal, emit, signal, taskId }) => runMidscene({
-          goal, engine, env, emit, signal, approvalTimeoutMs,
+          goal, engine, env, emit, signal, approvalTimeoutMs, permissions,
           requestApproval: (call, reason) => (requestApproval ? requestApproval(call, reason, { taskId, agent: kind }) : Promise.resolve(false)),
         }),
       };

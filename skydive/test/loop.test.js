@@ -416,3 +416,19 @@ test('after three stale batches in a row the next batch runs without the check',
   const notice = events.find((e) => e.type === 'recover' && /kept changing/.test(e.error));
   assert.ok(notice, 'a recover event explains the skipped check');
 });
+
+test('permissions reach the gate: allow runs without asking, block never runs', async () => {
+  for (const [value, ran] of [['allow', true], ['block', false]]) {
+    let asked = 0;
+    const { run, events, executor, provider } = harness({
+      steps: [step([call('a', 'type', { text: 'sudo ls' })]), step([], '', true)],
+      approve: async () => { asked++; return true; },
+      permissions: { risky_command: value },
+    });
+    await run;
+    assert.equal(asked, 0, value);
+    assert.ok(!types(events).includes('approval_request'), value);
+    assert.equal(executor.log.length, ran ? 1 : 0, value);
+    if (!ran) assert.match(provider.received[0][0].text, /blocked by your settings/);
+  }
+});
