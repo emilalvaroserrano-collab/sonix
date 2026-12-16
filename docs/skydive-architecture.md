@@ -120,6 +120,21 @@ real-time techniques. What the code does today:
 | 31 | Human input priority scheduling | Built: `POST /steer`; Approve and Stop preempt. |
 | 32 | Automatic error recovery | Have: errors go back to the model, 3 failures in a row end the run. Provider failover and restarting a crashed browser agent are not built. |
 
+## Settings and permissions
+
+`skydive/src/settings.js` keeps the settings in layers, lowest first: the defaults, the `--config`
+file, the saved settings file, then command-line flags (which lock their field). Each run takes one
+snapshot when it starts, so a save never changes a run in progress. The snapshot carries the
+engines, the enabled swarm agents, how many run at once, the step limit, the effort level, the
+approval wait, and the permissions.
+
+The safety gate tags every "ask you" verdict with a group: `risky_command`, `secret`,
+`system_keys` or `long_hold`. `classify(call, screen, permissions)` turns a group set to `allow`
+into ok, and one set to `block` into a refusal ("blocked by your settings: …"). It never relaxes a
+refusal. The desktop loop, every swarm loop task and Midscene's gate all pass the run's
+permissions, so one policy covers every agent. browser-use's per-task start approval sits outside
+the gate and always asks.
+
 ## HTTP interface
 
 The service listens on `127.0.0.1:8787`. A request whose `Host` is not that address, or whose
@@ -138,6 +153,8 @@ stop or watch a run. `/health` reports `tokenOk` for the token it was sent.
 | `POST /steer` `{text}` | `202`. The note goes to the running agents before their next model call. `409` if no run is active, `400` if the text is empty. |
 | `POST /approve` `{approvalId, approved}` | `204`, or `404` if no approval with that id is waiting. A swarm task's approval id is `taskId/id`. |
 | `POST /stop` | `204`. The run ends with `stopped` before its next action. |
+| `GET /settings` | The current settings, the defaults, the fields locked by command-line flags (with the flag), the agent kinds this machine can run, the permission groups, the always-blocked rules, the settings file's path, and `fileError` if the file was skipped. |
+| `PUT /settings` `{settings}` | Merges the given fields over the current settings, validates and saves them, and answers like `GET /settings`. Answers `400 {error, field}` for a bad or locked value (nothing is saved), and `500` if the file can't be written. Applies from the next run. |
 
 ## Events
 

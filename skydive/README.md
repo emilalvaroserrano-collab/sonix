@@ -69,6 +69,26 @@ To try everything without Claude or a display, replay a script against the recor
 npm start -- --recording --scripted demo/click-and-type.json
 ```
 
+### Settings page
+
+Open **Settings** from the console header (`/settings.html`) to choose:
+- **Engines:** the main engine, and an engine for each agent.
+- **Agents:** which agents a swarm may use, including browser-use, and how many run at once.
+- **Limits:** the step limit, the effort level, and how long an approval waits.
+- **Permissions:** see [Safety model](#safety-model).
+
+**Save** applies from the next run; a run already going keeps the settings it started with.
+
+**Where settings are kept.** Settings are saved to `~/.config/sonix-skydive/settings.json`
+(`$XDG_CONFIG_HOME` is honoured; `SKYDIVE_SETTINGS` names another file). The file is written with
+mode 0600 and holds no API keys. Keys stay in the service's environment, and the page only shows
+which providers have one.
+
+**Which value wins.** From lowest to highest: the defaults, the `--config` file, the saved settings,
+then command-line flags. A value set by a flag is shown locked on the page, with the flag named. To
+change it there, restart without the flag. If the settings file can't be read or holds a bad value,
+the service starts anyway: it warns, skips the file, and the page says so.
+
 ### Service options
 
 | Flag | Default | Meaning |
@@ -82,8 +102,8 @@ npm start -- --recording --scripted demo/click-and-type.json
 | `--display :N` | `:99` | The X display to drive. Any display other than the sandbox's must be named explicitly. |
 | `--port N` | `8787` | HTTP port. The service binds `127.0.0.1` only. |
 | `--model ID` | | Shorthand for `--engine claude:ID`. |
-| `--effort LEVEL` | `high` | `low`, `medium`, `high`, `xhigh` or `max`. |
-| `--max-steps N` | `50` | Step budget per run. |
+| `--effort LEVEL` | `high` | `low`, `medium`, `high`, `xhigh` or `max`. Locks the field on the Settings page. |
+| `--max-steps N` | `50` | Step budget per run (1 to 200). Locks the field on the Settings page. |
 | `--origin URL` | the Vite dev server | Browser origin allowed to call the service (repeatable). |
 | `--no-fallbacks` | | Turn off Claude's server-side refusal fallbacks (on by default). |
 | `--perception-url U` / `--no-perception` | `http://127.0.0.1:8788` | Where to find perception, or run on screenshots alone. |
@@ -227,13 +247,19 @@ phrasing. The log says why. Instant commands pass the same safety gate as everyt
   - malformed input;
   - waits longer than 5 minutes.
 
-  It asks you before it does any of these:
+  By default it asks you before it does any of these:
   - types something that looks like a destructive shell command (`sudo`, `rm -rf`, `curl … | sh`,
     `mkfs`, `dd`, `shutdown`, …);
   - types something that looks like a credential (API keys, cloud keys, private keys);
   - presses system key combinations (`ctrl+alt+Delete`, `super+l`, …);
   - holds a key for more than 10 s.
-- **Approvals time out as a denial.** An approval you don't answer within 60 s counts as a denial.
+
+  On the Settings page, each of these four groups can be set to **Allow** (no prompt), **Ask** or
+  **Block** (refused, and the model is told your settings blocked it). The refusals above are
+  locked and can't be turned off. browser-use's per-task approval always stays, whatever the
+  groups say.
+- **Approvals time out as a denial.** An approval you don't answer within 60 s (changeable on the
+  Settings page) counts as a denial.
   Claude is told that the action was denied and that it should not retry.
 - **Stop works at any point.** Stop ends the run before its next action, including while an
   approval is waiting.
