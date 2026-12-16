@@ -21,6 +21,7 @@ import { runFastPath } from './fastpath.js';
 import { createDesktopRealtime } from './realtime.js';
 import { loadConfig } from './config.js';
 import { createSettingsStore, settingsPath } from './settings.js';
+import { startConsoleServer } from './console-server.js';
 import { AGENT_KINDS, runSwarm } from './swarm.js';
 import { CLICK_ELEMENT, buildAgents, createBrowserGrounding, resolveAgentEngines } from './agents.js';
 import { BROWSER_TOOLS } from './executors/browser-common.js';
@@ -45,6 +46,8 @@ const { values: opt } = parseArgs({
     scripted: { type: 'string' },
     recording: { type: 'boolean', default: false },
     'browser-only': { type: 'boolean', default: process.platform === 'darwin' },
+    'serve-console': { type: 'string' },
+    'console-port': { type: 'string', default: '3000' },
     help: { type: 'boolean', default: false },
   },
   strict: true,
@@ -70,6 +73,8 @@ if (opt.help) {
   --no-perception     run on screenshots alone
   --scripted FILE     replay scripted steps instead of calling a model
   --recording         record actions instead of touching a display
+  --serve-console DIR serve a built console (web/dist) on 127.0.0.1 and allow its origin
+  --console-port N    port for --serve-console (default 3000; 0 = any)
   --browser-only      no display: runs use a headless browser, never your screen, in no-touch
                       mode by default (the default on macOS)`);
   process.exit(0);
@@ -272,6 +277,19 @@ if (opt.scripted) {
 const token = process.env.SKYDIVE_TOKEN || randomBytes(24).toString('base64url');
 delete process.env.SKYDIVE_TOKEN;
 
+// The Mac app has no dev server: the service serves the built console itself.
+let consoleServer = null;
+if (opt['serve-console']) {
+  try {
+    consoleServer = await startConsoleServer({ root: opt['serve-console'], port: Number(opt['console-port']) });
+  } catch (err) {
+    exitWith(`cannot serve the console: ${err.message}`);
+  }
+}
+const consoleOrigins = consoleServer ? [`http://127.0.0.1:${consoleServer.port}`, `http://localhost:${consoleServer.port}`] : [];
+const allowedOrigins = opt.origin?.length || consoleOrigins.length
+  ? [...(opt.origin ?? []), ...consoleOrigins] : undefined;
+
 const service = createService({
   token,
   makeProvider,
@@ -281,7 +299,7 @@ const service = createService({
   tryFastPath: (ctx) => runFastPath({ ...ctx, executor, perception }),
   ...(resolveEngine ? { resolveEngine } : {}),
   ...(swarm ? { runSwarm: swarm } : {}),
-  ...(opt.origin?.length ? { allowedOrigins: opt.origin } : {}),
+  ...(allowedOrigins ? { allowedOrigins } : {}),
   health: () => {
     let engine = null;
     try { if (resolveEngine) { const e = resolveEngine(); engine = `${e.provider}:${e.model}`; } } catch { /* none available */ }
@@ -301,10 +319,11 @@ const service = createService({
 
 const { port } = await service.listen(Number(opt.port));
 console.log(`Sonix Skydive listening on http://127.0.0.1:${port} (${opt.recording ? 'recording executor' : browserOnly ? 'headless browser, no-touch by default' : `display ${opt.display}`})`);
-console.log(`Open the console with this link (it carries the access token): ${opt.origin?.[0] ?? 'http://localhost:3000'}/#token=${token}`);
+console.log(`Open the console with this link (it carries the access token): ${consoleOrigins[0] ?? opt.origin?.[0] ?? 'http://localhost:3000'}/#token=${token}`);
 
 const shutdown = async () => {
   await service.close();
+  await consoleServer?.close();
   realtime?.close();
   baseExecutor.close?.();
   process.exit(0);

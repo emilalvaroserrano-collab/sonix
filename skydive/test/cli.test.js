@@ -131,3 +131,23 @@ test('--browser-only serves runs on a headless browser, in no-touch mode, withou
     await site.close();
   }
 });
+
+test('--serve-console serves the built console and allows its origin', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'skydive-console-'));
+  writeFileSync(path.join(dir, 'index.html'), '<title>Sonix Skydive</title>');
+  const { proc, base, consoleUrl, token } = await startCli(['--recording', '--scripted', SCRIPT, '--no-perception', '--port', '0', '--serve-console', dir, '--console-port', '0']);
+  try {
+    const origin = new URL(consoleUrl).origin;
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.notEqual(origin, 'http://127.0.0.1:3000');
+    assert.match(await (await fetch(consoleUrl)).text(), /Sonix Skydive/);
+    const health = await fetch(`${base}/health`, { headers: { origin } });
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get('access-control-allow-origin'), origin);
+    assert.ok(token.length >= 32);
+  } finally {
+    proc.kill('SIGTERM');
+    await once(proc, 'exit');
+  }
+});
