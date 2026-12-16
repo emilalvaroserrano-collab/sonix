@@ -1,0 +1,31 @@
+[project]
+name = "skydive-perception"
+version = "0.1.0"
+description = "Sonix Skydive local real-time screen perception: change-driven OCR + YOLO26 control detection"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "numpy>=1.26",
+  "pillow>=10.1",
+  "onnxruntime>=1.17",
+  "rapidocr-onnxruntime>=1.2.3",
+]
+
+[project.optional-dependencies]
+# onnx: onnxruntime.quantization needs it (scripts/quantize_int8.py and its tests); not a runtime dependency.
+dev = ["pytest>=8", "onnx"]
+# AGPL-3.0: only needed to export or fine-tune YOLO26 weights, never at runtime.
+export = ["ultralytics>=8.4", "onnx", "onnxslim"]
+
+[project.scripts]
+skydive-perception = "skydive_perception.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["skydive_perception"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
