@@ -144,7 +144,9 @@ const logText = () => page.locator('#log li:not([hidden])').allTextContents();
 test('the engine picker lists every provider; ones without a key are disabled and name their variable', async () => {
   await page.locator('#engineField:not([hidden])').waitFor();
   const options = await page.locator('#engine option').evaluateAll((os) => os.map((o) => ({ value: o.value, disabled: o.disabled, title: o.title, text: o.textContent })));
-  assert.deepEqual(options.map((o) => o.value), ['', 'claude', 'openai', 'grok', 'openrouter', 'gemini']);
+  assert.deepEqual(options.map((o) => o.value), ['', 'claude', 'openai', 'grok', 'openrouter', 'gemini', 'claude-plan', 'chatgpt-plan']);
+  const codex = options.find((o) => o.value === 'chatgpt-plan');
+  if (codex.disabled) assert.match(codex.title, /Install Codex and sign in with your ChatGPT plan/);
   assert.match(options[0].text, /Default \(openai:gpt-5\)/);
   assert.equal(options.find((o) => o.value === 'openai').disabled, false);
   const grok = options.find((o) => o.value === 'grok');
