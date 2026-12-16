@@ -24,5 +24,8 @@
   },
   "overrides": {
     "playwright": "1.63.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
   }
 }
