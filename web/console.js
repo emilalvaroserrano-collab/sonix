@@ -69,9 +69,9 @@ export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:
         for (const p of providers) {
             const o = document.createElement('option');
             o.value = p.name;
-            o.textContent = p.available ? `${p.label} (${p.model})` : `${p.label}: needs ${p.keyEnv}`;
+            o.textContent = p.available ? `${p.label} (${p.model})` : `${p.label}: ${p.plan ? 'not installed' : `needs ${p.keyEnv}`}`;
             o.disabled = !p.available;
-            if (!p.available) o.title = `Set ${p.keyEnv} in the service's environment to use ${p.label}.`;
+            if (!p.available) o.title = p.plan ? `${p.hint}, then restart the service.` : `Set ${p.keyEnv} in the service's environment to use ${p.label}.`;
             ui.engine.append(o);
         }
         if ([...ui.engine.options].some((o) => o.value === chosen && !o.disabled)) ui.engine.value = chosen;

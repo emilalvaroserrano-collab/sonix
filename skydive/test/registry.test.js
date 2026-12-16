@@ -67,8 +67,8 @@ test('parseEngine rejects an unknown provider and a provider without credentials
 
 test('availableProviders reports every provider; Claude also counts an auth token or an ant profile', () => {
   const list = availableProviders(bare({ GEMINI_API_KEY: 'k' }));
-  assert.deepEqual(list.map((p) => p.name), ['claude', 'openai', 'grok', 'openrouter', 'gemini']);
-  assert.deepEqual(list.map((p) => p.available), [false, false, false, false, true]);
+  assert.deepEqual(list.map((p) => p.name), ['claude', 'openai', 'grok', 'openrouter', 'gemini', 'claude-plan', 'chatgpt-plan']);
+  assert.deepEqual(list.slice(0, 5).map((p) => p.available), [false, false, false, false, true]);
   assert.equal(list[4].label, PROVIDERS.gemini.label);
   assert.equal(list[4].model, PROVIDERS.gemini.defaultModel);
 
@@ -160,7 +160,7 @@ test('probeModels skips Claude', async () => {
 
 test('availableProviders names the key variable for each provider', () => {
   const list = availableProviders(bare());
-  assert.deepEqual(list.map((p) => p.keyEnv), ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY']);
+  assert.deepEqual(list.map((p) => p.keyEnv), ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', null, null]);
 });
 
 test('createProvider(claude) passes fallbacks:false through', async () => {
@@ -169,4 +169,25 @@ test('createProvider(claude) passes fallbacks:false through', async () => {
   const p = createProvider({ engine: 'claude', env: bare({ ANTHROPIC_API_KEY: 'k' }), fallbacks: false, anthropicClient: { beta: { messages: { create } } } });
   await p.start('hello', shot);
   assert.equal(requests[0].fallbacks, undefined);
+});
+
+test('plan engines are listed, available when their command is on PATH, and never chosen by auto', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'reg-plan-'));
+  const bin = path.join(dir, 'claude');
+  writeFileSync(bin, '#!/bin/sh\n');
+  chmodSync(bin, 0o755);
+  const env = { PATH: dir, HOME: dir };
+  const list = availableProviders(env);
+  const claudePlan = list.find((p) => p.name === 'claude-plan');
+  assert.deepEqual({ ...claudePlan }, { name: 'claude-plan', label: 'Claude plan (Claude Code)', model: 'your plan', keyEnv: null, plan: true, hint: 'Install Claude Code and sign in with your Claude plan', available: true });
+  assert.equal(list.find((p) => p.name === 'chatgpt-plan').available, false);
+  assert.deepEqual(parseEngine('claude-plan', env), { provider: 'claude-plan', model: 'your plan', plan: true, vendor: 'claude' });
+  assert.deepEqual(parseEngine('Claude-Plan', env).provider, 'claude-plan');
+  assert.throws(() => parseEngine('chatgpt-plan', env), /Codex is not installed/);
+  assert.throws(() => parseEngine('claude-plan:opus', env), /takes no model/);
+  assert.throws(() => parseEngine('auto', env), /no provider has credentials/);
+  assert.throws(() => createProvider({ engine: parseEngine('claude-plan', env), env }), /runs whole tasks/);
 });

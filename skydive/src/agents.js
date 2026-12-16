@@ -10,6 +10,7 @@
  */
 import { APPROVAL_TIMEOUT_MS } from './loop.js';
 import { BROWSER_TOOLS } from './executors/browser-common.js';
+import { runPlanAgent } from './agents/plan.js';
 
 export const AGENT_DESCRIPTIONS = {
   desktop: 'Controls the whole desktop with mouse and keyboard (any app, one task at a time).',
@@ -24,6 +25,8 @@ export const BROWSER_USE_WARNING =
 
 /** Midscene has no Claude model family; it needs a vision model from another provider. */
 const NO_CLAUDE = new Set(['midscene']);
+/** Agents with their own model loop: a plan engine (a whole CLI agent) can't drive them. */
+const NO_PLAN = new Set(['midscene', 'browser_use']);
 
 const CLICK_ELEMENT = {
   name: 'click_element',
@@ -57,11 +60,19 @@ export function resolveAgentEngines({ main, kinds, agents = {}, parse, available
     } catch (err) {
       throw Object.assign(new Error(`${kind}: ${err.message}`), { name: err.name });
     }
-    if (NO_CLAUDE.has(kind) && engine.provider === 'claude') {
-      if (text) throw Object.assign(new Error(`${kind}: Claude is not supported; choose another provider`), { name: 'EngineError' });
-      const other = available.find((p) => p !== 'claude');
-      if (!other) continue;
-      engine = parse(other);
+    const unsupported = (e) => (NO_CLAUDE.has(kind) && e.provider === 'claude') || (NO_PLAN.has(kind) && e.plan);
+    if (unsupported(engine)) {
+      if (text) {
+        const why = engine.plan ? 'a plan engine runs its own CLI and cannot drive this agent' : 'Claude is not supported';
+        throw Object.assign(new Error(`${kind}: ${why}; choose another provider`), { name: 'EngineError' });
+      }
+      engine = null;
+      for (const name of available) {
+        let e;
+        try { e = parse(name); } catch { continue; }
+        if (!unsupported(e)) { engine = e; break; }
+      }
+      if (!engine) continue;
     }
     out[kind] = engine;
   }
@@ -124,6 +135,9 @@ function approveStart({ requestApproval, emit, signal, taskId, agent, goal, reas
  *   takeSteer?: () => () => string[],
  *   approvalTimeoutMs?: number,
  *   permissions?: Record<string, 'allow'|'ask'|'block'>,
+ *   openMcp?: (run: object) => {url: string, secret: string, release: () => void},
+ *   runPlan?: typeof runPlanAgent,
+ *   maxSteps?: number,
  *   env?: object,
  * }} opts
  */
@@ -141,9 +155,30 @@ export function buildAgents({
   takeSteer,
   approvalTimeoutMs = APPROVAL_TIMEOUT_MS,
   permissions,
+  openMcp,
+  runPlan = runPlanAgent,
+  maxSteps,
   env = process.env,
 }) {
   const agents = {};
+  /** A loop kind on a plan engine: the user's CLI drives this kind's executor through MCP. */
+  const planAgent = (kind, engine, getExecutor, ownsExecutor) => ({
+    description: AGENT_DESCRIPTIONS[kind],
+    async run({ goal, emit, signal, taskId }) {
+      if (!openMcp) return { status: 'failed', summary: 'Plan engines need the Skydive service.' };
+      const executor = await getExecutor();
+      const mcp = openMcp({
+        executor, emit, signal, approvalTimeoutMs, permissions,
+        requestApproval: (call, reason) => (requestApproval ? requestApproval(call, reason, { taskId, agent: kind }) : Promise.resolve(false)),
+      });
+      try {
+        return await runPlan({ vendor: engine.vendor, goal, mcp, emit, signal, maxTurns: maxSteps ?? 50, env });
+      } finally {
+        mcp.release();
+        if (ownsExecutor) await executor.close?.();
+      }
+    },
+  });
   const steerOpts = () => (takeSteer ? { takeSteer: takeSteer() } : {});
   for (const kind of kinds) {
     const engine = engines[kind];
@@ -151,7 +186,13 @@ export function buildAgents({
     const description = AGENT_DESCRIPTIONS[kind];
     const delta = onDelta?.(kind);
 
-    if (kind === 'desktop') {
+    if (engine.plan && (kind === 'desktop' || kind === 'playwright' || kind === 'selenium')) {
+      if (kind === 'desktop' && !desktop) continue;
+      if (kind !== 'desktop' && !browserFactories[kind]) continue;
+      agents[kind] = kind === 'desktop'
+        ? planAgent(kind, engine, async () => desktop.executor, false)
+        : planAgent(kind, engine, browserFactories[kind], true);
+    } else if (kind === 'desktop') {
       if (!desktop) continue;
       agents.desktop = {
         description,

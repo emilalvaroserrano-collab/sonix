@@ -4,8 +4,10 @@
  * rebinding protection), because POST /run makes this machine act.
  */
 import http from 'node:http';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { runAgent } from './loop.js';
+import { createMcpHandler } from './mcp.js';
+import { runPlanAgent } from './agents/plan.js';
 
 const DEFAULT_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'];
 const MAX_BODY = 64 * 1024;
@@ -91,9 +93,20 @@ export function createService({
   health = () => ({}),
   resolveEngine,
   runSwarm,
+  runPlan = runPlanAgent,
   maxBufferedBytes = MAX_BUFFERED,
 }) {
   const origins = new Set(allowedOrigins);
+  // Live plan-engine runs, by id: each has its own MCP endpoint and secret while it lasts.
+  const mcpRuns = new Map();
+  const mcpHandler = createMcpHandler({ lookup: (id) => mcpRuns.get(id) ?? null });
+  /** Open an MCP endpoint for one plan run (or swarm task); release() closes it. */
+  function openMcp(run) {
+    const id = randomUUID();
+    const secret = randomBytes(24).toString('base64url');
+    mcpRuns.set(id, { ...run, secret });
+    return { url: `http://127.0.0.1:${server.address().port}/mcp/${id}`, secret, release: () => mcpRuns.delete(id) };
+  }
   const clients = new Set();
   const screens = new Map();
   const approvals = new Map();
@@ -196,7 +209,7 @@ export function createService({
       if (requested === 'swarm') {
         decide('swarm');
         await runSwarm({
-          ...ctx, engine, onDelta, takeSteer: steer.reader(), steerReader: () => steer.reader(),
+          ...ctx, engine, onDelta, takeSteer: steer.reader(), steerReader: () => steer.reader(), openMcp,
           ...(snap ? { settings: snap } : {}),
         });
         return;
@@ -214,6 +227,18 @@ export function createService({
         }
       }
       decide('agent');
+      if (engine?.plan) {
+        const mcp = openMcp({
+          executor, emit, signal: controller.signal, requestApproval,
+          approvalTimeoutMs: limits.approvalTimeoutMs, permissions: limits.permissions,
+        });
+        try {
+          await runPlan({ vendor: engine.vendor, goal: instruction, mcp, emit, signal: controller.signal, maxTurns: limits.maxSteps ?? 50 });
+        } finally {
+          mcp.release();
+        }
+        return;
+      }
       await runAgent({
         instruction,
         provider: makeProvider({ ...(engine ? { engine } : {}), ...(snap ? { effort: snap.effort } : {}), onDelta: onDelta() }),
@@ -267,6 +292,9 @@ export function createService({
     if (!allowedHosts.has(req.headers.host)) throw new HttpError(403, 'host not allowed');
     cors(req, res);
     const url = new URL(req.url, 'http://localhost');
+    // A plan run's own endpoint: authorised by that run's secret, not the console token.
+    const mcpMatch = /^\/mcp\/([\w-]+)$/.exec(url.pathname);
+    if (mcpMatch) return mcpHandler(req, res, mcpMatch[1]);
     const route = `${req.method} ${url.pathname}`;
 
     if (req.method === 'OPTIONS') {

@@ -196,18 +196,28 @@ if (opt.scripted) {
     return { enabled, engines: resolveAgentEngines({ main, kinds: enabled, agents, parse: (t) => parseEngine(t, env), available: available() }) };
   };
 
-  swarm = async ({ instruction, engine, emit, signal, requestApproval, steerReader, onDelta, settings: snap = store.get() }) => {
+  swarm = async ({ instruction, engine, emit, signal, requestApproval, steerReader, onDelta, openMcp, settings: snap = store.get() }) => {
     const { enabled, engines } = enginesFor(engine, snap);
     const withEffort = (o) => makeProvider({ ...o, effort: snap.effort });
     const approvalTimeoutMs = snap.approvalTimeoutS * 1000;
     const agents = buildAgents({
       kinds: enabled, engines, env, makeProvider: withEffort, browserFactories, runBrowserUse, runMidscene,
       allowBrowserUse: snap.agents.browser_use.enabled, requestApproval, onDelta, takeSteer: steerReader,
-      approvalTimeoutMs, permissions: snap.permissions,
+      approvalTimeoutMs, permissions: snap.permissions, openMcp, maxSteps: snap.maxSteps,
       desktop: { executor, runOptions: desktopRunOptions, tools: desktopTools },
     });
+    // A plan engine can't plan a swarm (it has no structured output): plan with the first API
+    // engine, or let the swarm fall back to one task.
+    let main;
+    if (engine.plan) {
+      try { main = withEffort({ engine: parseEngine('auto', env), tools: [] }); } catch {
+        main = { complete: async () => { throw new Error('no API engine to plan the swarm'); } };
+      }
+    } else {
+      main = withEffort({ engine, tools: [] });
+    }
     return runSwarm({
-      instruction, main: withEffort({ engine, tools: [] }), agents, emit, signal, requestApproval,
+      instruction, main, agents, emit, signal, requestApproval,
       maxParallel: snap.maxParallel, maxSteps: snap.maxSteps, approvalTimeoutMs, permissions: snap.permissions,
     });
   };

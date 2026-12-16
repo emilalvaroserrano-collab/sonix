@@ -448,3 +448,26 @@ test('no-touch mode refuses ask-group actions at once, with no approval request'
   assert.equal(result.isError, true);
   assert.match(result.text, /no one is watching \(no-touch mode\)/);
 });
+
+test('a single run on a plan engine drives the run executor through its MCP endpoint', async () => {
+  const { runPlanAgent } = await import('../src/agents/plan.js');
+  const fakeClaude = new URL('./fixtures/fake-claude.js', import.meta.url).pathname;
+  const executor = createRecordingExecutor({ screen, shots: [PNG] });
+  let mcpUrl = null;
+  const base = await start([step([], '', true)], {
+    executor,
+    resolveEngine: () => ({ provider: 'claude-plan', model: 'your plan', plan: true, vendor: 'claude' }),
+    runPlan: (o) => { mcpUrl = o.mcp.url; return runPlanAgent({ ...o, command: [process.execPath, fakeClaude] }); },
+  });
+  const res = await post(`${base}/run`, { instruction: 'Click the corner' });
+  assert.equal(res.status, 202);
+  const events = await collect(base, (e) => e.type === 'done' || e.type === 'error');
+  assert.equal(events.at(-1).type, 'done', JSON.stringify(events.filter((e) => e.type === 'error')));
+  assert.ok(events.some((e) => e.type === 'plan' && e.text === 'Clicked the corner.'));
+  assert.ok(events.some((e) => e.type === 'action' && e.call.name === 'left_click'));
+  assert.deepEqual(executor.log.map((c) => c.name), ['screenshot', 'left_click']);
+  assert.match(mcpUrl, new RegExp(`^${base}/mcp/[\\w-]+$`));
+  while ((await (await fetch(`${base}/health`)).json()).running) await new Promise((r) => setTimeout(r, 10));
+  const after = await fetch(mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(after.status, 404, 'the endpoint ends with its run');
+});

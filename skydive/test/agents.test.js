@@ -119,3 +119,41 @@ test('the desktop agent wraps the given executor and run options', () => {
   assert.equal(agents.desktop.executor, exec);
   assert.deepEqual(agents.desktop.runOptions({}), { marker: 1 });
 });
+
+const PLAN = { provider: 'claude-plan', model: 'your plan', plan: true, vendor: 'claude' };
+
+test('a loop agent on a plan engine runs the plan CLI on its own executor through an MCP endpoint', async () => {
+  const executor = createRecordingExecutor({ screen: { width: 1280, height: 800 } });
+  let closed = 0;
+  executor.close = async () => { closed++; };
+  const opened = [];
+  const planned = [];
+  const agents = buildAgents({
+    kinds: ['playwright'], engines: { playwright: PLAN }, makeProvider: () => { throw new Error('no step provider for plans'); },
+    browserFactories: { playwright: async () => executor },
+    requestApproval: async () => true, permissions: { secret: 'block' }, approvalTimeoutMs: 5000,
+    openMcp: (run) => { opened.push(run); return { url: 'http://127.0.0.1:1/mcp/x', secret: 's', release: () => opened.push('released') }; },
+    runPlan: async (o) => { planned.push(o); return { status: 'done', summary: 'did it' }; },
+  });
+  const a = agents.playwright;
+  assert.equal(typeof a.run, 'function', 'a plan agent is external to the loop');
+  const out = await a.run({ goal: 'open the page', emit: () => {}, signal: new AbortController().signal, taskId: 't1' });
+  assert.deepEqual(out, { status: 'done', summary: 'did it' });
+  assert.equal(opened[0].executor, executor);
+  assert.deepEqual(opened[0].permissions, { secret: 'block' });
+  assert.equal(opened[0].approvalTimeoutMs, 5000);
+  assert.equal(opened.at(-1), 'released');
+  assert.equal(planned[0].vendor, 'claude');
+  assert.equal(planned[0].goal, 'open the page');
+  assert.equal(closed, 1, 'its own browser is closed after the task');
+});
+
+test('midscene and browser-use never run on a plan engine', () => {
+  const parse = (t) => (t === 'claude-plan' ? PLAN : { provider: t, model: 'm' });
+  const out = resolveAgentEngines({ main: PLAN, kinds: ['desktop', 'midscene', 'browser_use'], parse, available: ['openai'] });
+  assert.equal(out.desktop, PLAN);
+  assert.deepEqual(out.midscene, { provider: 'openai', model: 'm' });
+  assert.deepEqual(out.browser_use, { provider: 'openai', model: 'm' });
+  assert.throws(() => resolveAgentEngines({ main: { provider: 'openai', model: 'm' }, kinds: ['midscene'], agents: { midscene: { engine: 'claude-plan' } }, parse }), /plan engine/);
+  assert.deepEqual(Object.keys(resolveAgentEngines({ main: PLAN, kinds: ['midscene'], parse, available: [] })), []);
+});

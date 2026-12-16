@@ -163,3 +163,11 @@ test('runMode is attended by default and must be attended or no-touch', () => {
   assert.throws(() => s.save({ runMode: 'robot' }), (err) => err.field === 'runMode');
   assert.deepEqual(s.describe().runModes, ['attended', 'no-touch']);
 });
+
+test('plan engines are valid engines, without a model', () => {
+  const s = store();
+  s.save({ engine: 'claude-plan', agents: { playwright: { engine: 'ChatGPT-Plan' } } });
+  assert.equal(s.get().engine, 'claude-plan');
+  assert.equal(s.get().agents.playwright.engine, 'chatgpt-plan');
+  assert.throws(() => s.save({ engine: 'claude-plan:opus' }), (err) => err.field === 'engine' && /no model/.test(err.message));
+});

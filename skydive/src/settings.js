@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PROVIDERS } from './providers/registry.js';
+import { PLAN_ENGINES } from './agents/plan.js';
 import { AGENT_KINDS, MAX_TASKS } from './swarm.js';
 import { LOCKED_RULES, PERMISSION_GROUPS } from './safety.js';
 
@@ -81,8 +82,13 @@ function checkEngine(value, field, { allowAuto }) {
   if (allowAuto && text.toLowerCase() === 'auto') return 'auto';
   const i = text.indexOf(':');
   const provider = (i < 0 ? text : text.slice(0, i)).toLowerCase(); // as parseEngine reads it
+  if (Object.hasOwn(PLAN_ENGINES, provider)) {
+    if (i >= 0) throw new SettingsError(field, `${provider} takes no model; it uses whatever your own CLI is set to`);
+    return provider;
+  }
   if (!Object.hasOwn(PROVIDERS, provider)) {
-    throw new SettingsError(field, `unknown provider "${provider}"; use one of ${Object.keys(PROVIDERS).join(', ')}${allowAuto ? ', or auto' : ''}`);
+    const names = [...Object.keys(PROVIDERS), ...Object.keys(PLAN_ENGINES)];
+    throw new SettingsError(field, `unknown provider "${provider}"; use one of ${names.join(', ')}${allowAuto ? ', or auto' : ''}`);
   }
   if (i >= 0 && !MODEL_RE.test(text.slice(i + 1))) throw new SettingsError(field, 'the model name has characters a model name cannot have');
   return i < 0 ? provider : `${provider}:${text.slice(i + 1)}`;

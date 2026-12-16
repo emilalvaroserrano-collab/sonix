@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { createClaudeProvider, DEFAULT_MODEL } from './claude.js';
 import { createOpenAICompatProvider } from './openai-compat.js';
+import { PLAN_ENGINES, findPlanCli } from '../agents/plan.js';
 
 /**
  * The non-Claude default models are unverified: their model lists could not be read from the
@@ -54,11 +55,25 @@ const credentialHint = (name) => (name === 'claude'
   ? 'set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), or sign in with "ant auth login"'
   : `set ${PROVIDERS[name].keyEnv}`);
 
-/** @returns {{name: string, label: string, model: string, keyEnv: string, available: boolean}[]} */
+const PLAN_HINTS = {
+  'claude-plan': 'Install Claude Code and sign in with your Claude plan',
+  'chatgpt-plan': 'Install Codex and sign in with your ChatGPT plan',
+};
+
+/**
+ * API providers, then the plan engines (the user's own Claude Code or Codex, found on PATH).
+ * @returns {{name: string, label: string, model: string, keyEnv: string|null, available: boolean, plan?: true, hint?: string}[]}
+ */
 export function availableProviders(env = process.env) {
-  return Object.entries(PROVIDERS).map(([name, p]) => ({
-    name, label: p.label, model: p.defaultModel, keyEnv: p.keyEnv, available: hasCredentials(name, env),
-  }));
+  return [
+    ...Object.entries(PROVIDERS).map(([name, p]) => ({
+      name, label: p.label, model: p.defaultModel, keyEnv: p.keyEnv, available: hasCredentials(name, env),
+    })),
+    ...Object.entries(PLAN_ENGINES).map(([name, p]) => ({
+      name, label: p.label, model: 'your plan', keyEnv: null, plan: true, hint: PLAN_HINTS[name],
+      available: Boolean(findPlanCli(p.command, env)),
+    })),
+  ];
 }
 
 /**
@@ -76,9 +91,16 @@ export function parseEngine(str, env = process.env) {
   }
   const i = text.indexOf(':');
   const name = (i < 0 ? text : text.slice(0, i)).trim().toLowerCase();
+  if (Object.hasOwn(PLAN_ENGINES, name)) {
+    // Plan engines are never chosen by auto: they run the user's own CLI, so they must be asked for.
+    const p = PLAN_ENGINES[name];
+    if (i >= 0) throw new EngineError(`${name} takes no model: it uses whatever ${p.label} is set to`);
+    if (!findPlanCli(p.command, env)) throw new EngineError(`${p.vendor === 'claude' ? 'Claude Code' : 'Codex'} is not installed: ${PLAN_HINTS[name].toLowerCase()}`);
+    return { provider: name, model: 'your plan', plan: true, vendor: p.vendor };
+  }
   const model = i < 0 ? PROVIDERS[name]?.defaultModel : text.slice(i + 1).trim();
   if (!Object.hasOwn(PROVIDERS, name)) {
-    throw new EngineError(`unknown provider "${name}"; expected auto or one of ${Object.keys(PROVIDERS).join(', ')}`);
+    throw new EngineError(`unknown provider "${name}"; expected auto or one of ${[...Object.keys(PROVIDERS), ...Object.keys(PLAN_ENGINES)].join(', ')}`);
   }
   if (!model) throw new EngineError(`engine "${text}" names no model`);
   if (!hasCredentials(name, env)) throw new EngineError(`provider "${name}" has no credentials: ${credentialHint(name)}`);
@@ -94,6 +116,9 @@ const toEngine = (engine, env) => (typeof engine === 'string' || engine == null 
  * @returns {import('../types.js').Provider}
  */
 export function createProvider({ engine, env = process.env, effort, system, tools = [], onDelta, fetchImpl, anthropicClient, fallbacks }) {
+  if (typeof engine === 'object' && engine?.plan) {
+    throw new EngineError(`${engine.provider} runs whole tasks through its own CLI, not step by step; use runPlanAgent`);
+  }
   const { provider: name, model } = toEngine(engine, env);
   const spec = PROVIDERS[name];
   if (!spec) throw new EngineError(`unknown provider "${name}"`);

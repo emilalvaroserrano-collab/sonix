@@ -43,10 +43,10 @@ function setStatus(text, kind) {
 function providerOptions(select, { first, unsupported = [] }) {
     select.replaceChildren(el('option', { value: first[0], textContent: first[1] }));
     for (const p of providers) {
-        const o = el('option', { value: p.name, textContent: p.available ? p.label : `${p.label}: needs ${p.keyEnv}` });
+        const o = el('option', { value: p.name, textContent: p.available ? p.label : `${p.label}: ${p.plan ? 'not installed' : `needs ${p.keyEnv}`}` });
         if (!p.available) {
             o.disabled = true;
-            o.title = `Set ${p.keyEnv} in the service's environment to use ${p.label}.`;
+            o.title = p.plan ? `${p.hint}, then restart the service.` : `Set ${p.keyEnv} in the service's environment to use ${p.label}.`;
         } else if (unsupported.includes(p.name)) {
             o.disabled = true;
             o.title = `This agent can't use ${p.label}.`;
@@ -64,8 +64,9 @@ const joinEngine = (provider, model) => (provider === 'auto' || provider === '' 
 
 function modelPlaceholder(select, input) {
     const p = providers.find((x) => x.name === select.value);
-    input.placeholder = p ? `Default: ${p.model}` : 'Provider’s default model';
-    input.disabled = select.disabled || !p;
+    input.placeholder = p?.plan ? 'Set in your own CLI' : p ? `Default: ${p.model}` : 'Provider’s default model';
+    input.disabled = select.disabled || !p || Boolean(p.plan);
+    if (p?.plan) input.value = '';
 }
 
 // ---- building the form -----------------------------------------------------------------------
@@ -76,7 +77,8 @@ function buildAgents() {
         const id = `agent-${kind}`;
         const toggle = el('input', { type: 'checkbox', id, disabled: !available });
         const engine = el('select', { className: 'agent-engine', ariaLabel: `${meta.label} engine` });
-        providerOptions(engine, { first: ['', 'Same as main engine'], unsupported: kind === 'midscene' ? ['claude'] : [] });
+        const unsupported = kind === 'midscene' ? ['claude', 'claude-plan', 'chatgpt-plan'] : kind === 'browser_use' ? ['claude-plan', 'chatgpt-plan'] : [];
+        providerOptions(engine, { first: ['', 'Same as main engine'], unsupported });
         const model = el('input', { type: 'text', className: 'agent-model', spellcheck: false, ariaLabel: `${meta.label} model` });
         engine.addEventListener('change', () => modelPlaceholder(engine, model));
         const row = el('div', { className: 'agent' },

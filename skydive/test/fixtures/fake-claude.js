@@ -3,6 +3,7 @@
 import { actThroughMcp, hang, logInvocation } from './fake-plan-common.js';
 
 const args = process.argv.slice(2);
+if (!args.length) process.exit(0); // `node --test` also runs fixtures; only plan tests pass arguments
 logInvocation(args);
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const goal = args[args.indexOf('-p') + 1];
