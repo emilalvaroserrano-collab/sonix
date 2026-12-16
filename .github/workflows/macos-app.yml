@@ -1,0 +1,65 @@
+name: macOS app
+
+on:
+  push:
+    paths: ['macos/**', 'skydive/src/**', 'skydive/package.json', 'web/**', '.github/workflows/macos-app.yml']
+  pull_request:
+    paths: ['macos/**', 'skydive/src/**', 'skydive/package.json', 'web/**', '.github/workflows/macos-app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Swift unit tests
+        run: swift test --package-path macos
+
+      - name: Build the app
+        run: macos/scripts/build-app.sh
+
+      - name: Smoke test the bundled service (browser-only, no-touch)
+        env:
+          SKYDIVE_TOKEN: ci-token-0123456789abcdef0123
+        run: |
+          APP="macos/build/Sonix Skydive.app"
+          RES="$APP/Contents/Resources"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers" SKYDIVE_SETTINGS="$RUNNER_TEMP/settings.json"
+          "$RES/node/bin/node" "$RES/skydive/node_modules/playwright/cli.js" install chromium
+          "$RES/node/bin/node" "$RES/skydive/src/cli.js" --browser-only --port 8787 \
+            --serve-console "$RES/web" --console-port 3000 > "$RUNNER_TEMP/service.log" 2>&1 &
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8787/health > "$RUNNER_TEMP/health.json" && break; sleep 1; done
+          cat "$RUNNER_TEMP/health.json"
+          node -e '
+            const h = require(process.env.RUNNER_TEMP + "/health.json");
+            if (h.executor !== "browser") throw new Error("expected the browser executor, got " + h.executor);
+            if (h.agents.some((a) => a.kind === "desktop")) throw new Error("no desktop agent on the Mac");'
+          curl -fs http://127.0.0.1:3000/ | grep -q "Sonix Skydive"
+          curl -fs http://127.0.0.1:3000/settings.html | grep -q "Settings"
+          curl -fs -H "x-skydive-token: $SKYDIVE_TOKEN" http://127.0.0.1:8787/settings | grep -q '"runMode":"no-touch"'
+          kill %1 || true
+          cat "$RUNNER_TEMP/service.log"
+
+      - name: Smoke test the app itself
+        run: |
+          open "macos/build/Sonix Skydive.app"
+          # First launch downloads Chromium, then starts the service on 8787.
+          for i in $(seq 1 240); do curl -fs http://127.0.0.1:8787/health > /dev/null && break; sleep 1; done
+          curl -fs http://127.0.0.1:8787/health
+          pgrep -f "Sonix Skydive.app/Contents/MacOS/SonixSkydive"
+          osascript -e 'quit app "Sonix Skydive"' || pkill -f SonixSkydive || true
+          echo "--- service log"; cat "$HOME/Library/Logs/Sonix Skydive/service.log" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonix-Skydive-macOS
+          path: macos/build/Sonix-Skydive-macOS.zip
+          if-no-files-found: error
