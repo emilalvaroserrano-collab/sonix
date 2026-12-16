@@ -87,6 +87,7 @@ test('the page shows engines, agents, limits and permissions from the service', 
   assert.equal(await page.locator('#maxSteps').inputValue(), '50');
   assert.equal(await page.locator('#effort').inputValue(), 'high');
   assert.equal(await page.locator('#approvalTimeoutS').inputValue(), '60');
+  assert.equal(await page.locator('#runMode').inputValue(), 'attended');
   for (const g of ['risky_command', 'secret', 'system_keys', 'long_hold']) assert.equal(await checkedPerm(g), 'ask', g);
   assert.ok((await page.locator('#lockedRules li').count()) >= 5);
   assert.equal(existsSync(settingsFile), false, 'opening the page writes nothing');
@@ -96,14 +97,17 @@ test('the page shows engines, agents, limits and permissions from the service', 
 test('saving writes the file and survives a reload', async () => {
   await perm('risky_command').locator('label', { hasText: 'Block' }).click();
   await page.fill('#maxSteps', '20');
+  await page.selectOption('#runMode', 'no-touch');
   await page.click('#saveBtn');
   await page.locator('#saveStatus', { hasText: 'Saved. Applies from the next run.' }).waitFor({ timeout: 5000 });
+  assert.equal(saved().runMode, 'no-touch');
   assert.equal(saved().permissions.risky_command, 'block');
   assert.equal(saved().maxSteps, 20);
   await page.reload();
   await page.locator('#status[data-kind="ok"]').waitFor({ timeout: 10000 });
   assert.equal(await checkedPerm('risky_command'), 'block');
   assert.equal(await page.locator('#maxSteps').inputValue(), '20');
+  assert.equal(await page.locator('#runMode').inputValue(), 'no-touch');
 });
 
 test("a bad value shows the service's message by its field and saves nothing", async () => {

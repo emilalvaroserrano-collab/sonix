@@ -123,6 +123,9 @@ function applyPolicy(verdict, permissions) {
   const choice = (g) => permissions[g] ?? 'ask';
   const blocked = verdict.groups.find((g) => choice(g) === 'block');
   if (blocked) return { risk: 'deny', reason: `blocked by your settings: ${verdict.reasons[blocked]}`, group: blocked };
+  // In no-touch mode "ask" becomes "unattended": nobody can answer, so refuse instead of waiting.
+  const unattended = verdict.groups.find((g) => choice(g) === 'unattended');
+  if (unattended) return { risk: 'deny', reason: `no one is watching (no-touch mode): ${verdict.reasons[unattended]}`, group: unattended };
   if (verdict.groups.every((g) => choice(g) === 'allow')) return { risk: 'ok', group: verdict.group };
   return verdict;
 }

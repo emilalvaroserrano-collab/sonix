@@ -180,6 +180,9 @@ export function createService({
     };
     // One snapshot per run: a save while it runs applies from the next run.
     const snap = settings?.get();
+    if (snap?.runMode === 'no-touch') {
+      snap.permissions = Object.fromEntries(Object.entries(snap.permissions).map(([g, v]) => [g, v === 'ask' ? 'unattended' : v]));
+    }
     const limits = {
       ...(snap ? { maxSteps: snap.maxSteps, approvalTimeoutMs: snap.approvalTimeoutS * 1000, permissions: snap.permissions } : {}),
     };

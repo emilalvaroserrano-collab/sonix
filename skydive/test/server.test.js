@@ -436,3 +436,15 @@ test('the fast path gets the run snapshot: permissions and approval wait', async
   assert.deepEqual(seen.permissions, settings.get().permissions);
   assert.equal(seen.approvalTimeoutMs, 15000);
 });
+
+test('no-touch mode refuses ask-group actions at once, with no approval request', async () => {
+  const settings = newStore();
+  settings.save({ runMode: 'no-touch' });
+  const base = await start([step([call('a', 'type', { text: 'sudo ls' })]), step([], '', true)], { settings });
+  await post(`${base}/run`, { instruction: 'x' });
+  const events = await collect(base, (e) => e.type === 'done');
+  assert.ok(!events.some((e) => e.type === 'approval_request'));
+  const result = events.find((e) => e.type === 'result' && e.id === 'a');
+  assert.equal(result.isError, true);
+  assert.match(result.text, /no one is watching \(no-touch mode\)/);
+});

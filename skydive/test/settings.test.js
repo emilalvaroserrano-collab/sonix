@@ -153,3 +153,13 @@ test('the file keeps only what you changed, so --config edits and other machines
   later.save({ maxParallel: 6, permissions: { secret: 'block' } });
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { maxSteps: 20, permissions: { secret: 'block' } });
 });
+
+test('runMode is attended by default and must be attended or no-touch', () => {
+  const s = store();
+  assert.equal(s.get().runMode, 'attended');
+  s.save({ runMode: 'no-touch' });
+  assert.equal(s.get().runMode, 'no-touch');
+  assert.deepEqual(JSON.parse(readFileSync(s.describe().path, 'utf8')), { runMode: 'no-touch' });
+  assert.throws(() => s.save({ runMode: 'robot' }), (err) => err.field === 'runMode');
+  assert.deepEqual(s.describe().runModes, ['attended', 'no-touch']);
+});

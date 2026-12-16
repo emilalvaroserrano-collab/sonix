@@ -190,7 +190,8 @@ if (opt.scripted) {
 
   /** Engines for the enabled agent kinds of a settings snapshot. */
   const enginesFor = (main, snap) => {
-    const enabled = kinds.filter((k) => snap.agents[k]?.enabled);
+    // No-touch runs can't answer browser-use's per-task approval, so it sits them out.
+    const enabled = kinds.filter((k) => snap.agents[k]?.enabled && !(snap.runMode === 'no-touch' && k === 'browser_use'));
     const agents = Object.fromEntries(enabled.filter((k) => snap.agents[k].engine).map((k) => [k, { engine: snap.agents[k].engine }]));
     return { enabled, engines: resolveAgentEngines({ main, kinds: enabled, agents, parse: (t) => parseEngine(t, env), available: available() }) };
   };

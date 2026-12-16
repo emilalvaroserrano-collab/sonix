@@ -168,3 +168,12 @@ test('every matching group counts, and the strictest choice wins', () => {
   assert.equal(classify(hold, screen, { system_keys: 'allow', long_hold: 'block' }).risk, 'deny');
   assert.equal(classify(hold, screen, { system_keys: 'allow' }).risk, 'approve', 'an unset group still asks');
 });
+
+test('an unattended choice (no-touch mode) refuses at once with its own reason', () => {
+  const v = classify(call('type', { text: 'sudo ls' }), screen, { risky_command: 'unattended' });
+  assert.equal(v.risk, 'deny');
+  assert.match(v.reason, /^no one is watching \(no-touch mode\): text contains/);
+  const both = call('type', { text: `sudo ls ${'x'} sk-ant-${'a'.repeat(30)}` });
+  assert.match(classify(both, screen, { secret: 'block', risky_command: 'unattended' }).reason, /^blocked by your settings/);
+  assert.equal(classify(both, screen, { secret: 'allow', risky_command: 'allow' }).risk, 'ok');
+});

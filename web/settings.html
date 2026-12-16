@@ -63,6 +63,12 @@
                             <p class="field-error" data-error-for="effort" role="alert"></p>
                         </div>
                         <div class="field">
+                            <label for="runMode">Run mode</label>
+                            <select id="runMode"></select>
+                            <p class="hint" id="runModeHint">Attended runs ask you about risky actions. No-touch runs never wait for you: anything set to Ask is refused.</p>
+                            <p class="field-error" data-error-for="runMode" role="alert"></p>
+                        </div>
+                        <div class="field">
                             <label for="approvalTimeoutS">Approval wait, in seconds</label>
                             <input id="approvalTimeoutS" type="number" min="10" max="600" step="1" inputmode="numeric">
                             <p class="hint">10 to 600. An approval nobody answers counts as denied.</p>

@@ -14,6 +14,7 @@ const AGENTS = {
 const CHOICES = [['allow', 'Allow'], ['ask', 'Ask'], ['block', 'Block']];
 const ALLOW_WARNING = 'Agents will do this without asking you. If a model gets one wrong, nothing stops it.';
 const EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum' };
+const RUN_MODE_LABELS = { attended: 'Attended: agents may ask me', 'no-touch': 'No-touch: never wait for me' };
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -27,7 +28,7 @@ const api = createApi(base, readToken());
 const ui = {
     status: $('status'), fileNote: $('fileNote'), engine: $('engine'), engineModel: $('engineModel'),
     agents: $('agents'), maxParallel: $('maxParallel'), maxSteps: $('maxSteps'), effort: $('effort'),
-    approvalTimeoutS: $('approvalTimeoutS'), permissions: $('permissions'), lockedRules: $('lockedRules'),
+    approvalTimeoutS: $('approvalTimeoutS'), runMode: $('runMode'), permissions: $('permissions'), lockedRules: $('lockedRules'),
     save: $('saveBtn'), reset: $('resetBtn'), saveStatus: $('saveStatus'),
 };
 let info = null; // the last GET /settings answer
@@ -143,6 +144,7 @@ function fill(s) {
     ui.maxSteps.value = String(s.maxSteps);
     ui.effort.value = s.effort;
     ui.approvalTimeoutS.value = String(s.approvalTimeoutS);
+    ui.runMode.value = s.runMode ?? 'attended';
     for (const row of ui.permissions.children) {
         const value = s.permissions[row.dataset.group];
         for (const input of row.querySelectorAll('input')) input.checked = input.value === value;
@@ -181,6 +183,7 @@ function collect() {
         maxSteps: number(ui.maxSteps),
         effort: ui.effort.value,
         approvalTimeoutS: number(ui.approvalTimeoutS),
+        runMode: ui.runMode.value,
         permissions,
     };
 }
@@ -204,6 +207,7 @@ function render(described) {
     info = described;
     providerOptions(ui.engine, { first: ['auto', 'Automatic: the first provider with a key'] });
     ui.effort.replaceChildren(...info.effortLevels.map((v) => el('option', { value: v, textContent: EFFORT_LABELS[v] ?? v })));
+    ui.runMode.replaceChildren(...(info.runModes ?? ['attended']).map((v) => el('option', { value: v, textContent: RUN_MODE_LABELS[v] ?? v })));
     buildAgents();
     buildPermissions();
     fill(info.settings);

@@ -14,8 +14,10 @@ import { LOCKED_RULES, PERMISSION_GROUPS } from './safety.js';
 
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const PERMISSION_VALUES = ['allow', 'ask', 'block'];
+/** attended: agents may ask you. no-touch: nothing waits for a person, so Ask is refused at once. */
+export const RUN_MODES = ['attended', 'no-touch'];
 export const LIMITS = { maxParallel: [1, MAX_TASKS], maxSteps: [1, 200], approvalTimeoutS: [10, 600] };
-const TOP_LEVEL = ['engine', 'agents', 'maxParallel', 'maxSteps', 'effort', 'approvalTimeoutS', 'permissions'];
+const TOP_LEVEL = ['engine', 'agents', 'maxParallel', 'maxSteps', 'effort', 'approvalTimeoutS', 'permissions', 'runMode'];
 const MODEL_RE = /^[\w.\-/@:]{1,200}$/;
 
 export const DEFAULT_SETTINGS = deepFreeze({
@@ -25,6 +27,7 @@ export const DEFAULT_SETTINGS = deepFreeze({
   maxSteps: 50,
   effort: 'high',
   approvalTimeoutS: 60,
+  runMode: 'attended',
   permissions: Object.fromEntries(PERMISSION_GROUPS.map((g) => [g.id, 'ask'])),
 });
 
@@ -94,7 +97,7 @@ function checkInt(value, field) {
 /** What `value` changes relative to `under`: the only fields a saved file needs to hold. */
 function diffSettings(value, under) {
   const out = {};
-  for (const key of ['engine', 'maxParallel', 'maxSteps', 'effort', 'approvalTimeoutS']) if (value[key] !== under[key]) out[key] = value[key];
+  for (const key of ['engine', 'maxParallel', 'maxSteps', 'effort', 'approvalTimeoutS', 'runMode']) if (value[key] !== under[key]) out[key] = value[key];
   for (const [kind, a] of Object.entries(value.agents)) {
     const u = under.agents[kind];
     const d = {};
@@ -148,6 +151,7 @@ export function validateSettings(input, { kinds }) {
   for (const g of PERMISSION_GROUPS) permissions[g.id] ??= 'ask';
 
   if (!EFFORT_LEVELS.includes(input.effort)) throw new SettingsError('effort', `must be one of ${EFFORT_LEVELS.join(', ')}`);
+  if (!RUN_MODES.includes(input.runMode)) throw new SettingsError('runMode', `must be one of ${RUN_MODES.join(', ')}`);
   return {
     engine: checkEngine(input.engine, 'engine', { allowAuto: true }),
     agents,
@@ -155,6 +159,7 @@ export function validateSettings(input, { kinds }) {
     maxSteps: checkInt(input.maxSteps, 'maxSteps'),
     effort: input.effort,
     approvalTimeoutS: checkInt(input.approvalTimeoutS, 'approvalTimeoutS'),
+    runMode: input.runMode,
     permissions,
   };
 }
@@ -262,6 +267,7 @@ export function createSettingsStore({ path: file, kinds, base = {}, flags: rawFl
       groups: PERMISSION_GROUPS,
       lockedRules: LOCKED_RULES,
       effortLevels: EFFORT_LEVELS,
+      runModes: RUN_MODES,
       limits: LIMITS,
       path: file,
       fileError,
