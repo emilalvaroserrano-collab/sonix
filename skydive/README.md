@@ -130,6 +130,45 @@ the service starts anyway: it warns, skips the file, and the page says so.
 - **Other base URLs.** `SKYDIVE_<PROVIDER>_BASE_URL` points a provider at another
   OpenAI-compatible endpoint, such as a gateway or a local server.
 
+### Claude and ChatGPT plans
+
+Two more engines run on the plans you already pay for, instead of API keys:
+
+| Engine | Uses | What you need |
+|---|---|---|
+| `claude-plan` | your own Claude Code (`claude`) | Claude Code installed and signed in with your Claude plan |
+| `chatgpt-plan` | your own Codex (`codex`) | Codex installed and signed in with your ChatGPT plan |
+
+Choose one in the console's engine picker or on the Settings page. They are never picked by `auto`.
+
+**How a plan run works:**
+- **Your own CLI does the thinking.** Skydive starts your own, unmodified command. The CLI acts on
+  the screen only through Skydive's tools, which it reaches through a private MCP endpoint that
+  exists for that one run.
+- **The same rules apply.** Every click and keystroke goes through the same safety gate,
+  permissions, approvals and Stop as any other run.
+- **Skydive never sees your login.** It never reads, stores or passes on your plan's login; the
+  CLI uses the one it already has. API-key variables are removed from the CLI's environment, so
+  your plan is what gets used. If the CLI isn't signed in, or your plan hits its usage limit, the
+  run ends with the CLI's own message.
+
+**Limits:**
+- **What doesn't run on a plan engine:** Midscene and browser-use. They have their own model loops,
+  so they use an API engine or sit out.
+- **Swarm planning:** a swarm whose main engine is a plan is planned by an API engine if you have
+  one; otherwise it runs as one task.
+- **Live features:** streamed partial text, steering, and stale-click checks don't reach inside the
+  CLI's own loop.
+- **Codex's own shell:** Codex keeps its shell tool. Skydive starts it read-only, in an empty
+  folder, but it can still read files your account can read.
+
+**Terms:**
+- **Claude Code:** its terms allow you to sign in to your own, unmodified Claude Code with your own
+  plan. They don't allow apps that collect or pass on plan logins, or that offer plan access to
+  other people. So use this mode for yourself only.
+- **Codex:** OpenAI's Codex terms couldn't be checked from the build environment. Read them before
+  relying on this mode.
+
 Every provider gets the same tools, history and safety gate. The OpenAI-compatible providers keep
 the last few screenshots in full and replace older ones with text, so long runs stay inside the
 context window. Claude's history stays append-only, and its prompt prefix is cached.
@@ -312,10 +351,51 @@ browser-use venv.
 `npm run test:e2e` needs Playwright and Chromium. Playwright is not a dependency of `web/`, so
 install it without saving it: `cd web && npm i --no-save playwright && npx playwright install chromium`.
 
+## Mac app
+
+`macos/` holds **Sonix Skydive.app**, a menu-bar app for Apple Silicon Macs on macOS 14 or later.
+It bundles Node, the Skydive service and the built console, and runs the service in
+**browser-only, no-touch** mode:
+- **Never your own screen:** single runs and swarm tasks act in headless browsers. Nothing moves
+  your cursor or types into your apps, so the app needs no Screen Recording or Accessibility
+  permission.
+- **Never waits for you:** anything a permission group would ask about is refused at once. Allow
+  and Block work as usual. You can switch to attended on the Settings page.
+- **No desktop agent or browser-use:** the desktop agent and browser-use are unavailable on the
+  Mac. Playwright works always, and Midscene works if installed.
+
+**First launch:**
+- **Opening it:** the app is signed ad hoc, not with an Apple Developer ID, so open it the first
+  time with right-click → **Open**.
+- **Browser download:** it downloads Chromium into `~/Library/Application Support/Sonix Skydive`.
+  Then it starts the service and opens the console.
+- **The menu:** Open, Settings, Stop all runs, Restart the service, Show the service log, and Quit.
+- **The service log:** `~/Library/Logs/Sonix Skydive/service.log`.
+
+**Plan engines:** the app looks for `claude` and `codex` on your login shell's `PATH`, and in the
+usual install folders.
+
+**Building it** (on a Mac):
+
+```bash
+macos/scripts/build-app.sh      # → macos/build/Sonix Skydive.app and Sonix-Skydive-macOS.zip
+swift test --package-path macos # the app's unit tests
+```
+
+The `macOS app` GitHub workflow runs the unit tests, builds the app and smoke-tests it on GitHub's
+macOS runners. It starts the bundled service and checks it, then launches the app itself and waits
+for its service. The zip is a build artifact.
+
 ## What has not been verified
 
 These parts are built and unit-tested, but have not been run end to end:
 
+- **The Mac app on a real Mac.** It is built and smoke-tested only on GitHub's macOS runners. Not
+  tested: the console window's look and behaviour in WebKit, the menu, and the first-launch
+  right-click → Open.
+- **Plan engines with real logins.** They are tested against fake `claude` and `codex` programs
+  that speak the documented output formats and call the real MCP endpoint. Never run: a signed-in
+  Claude Code or Codex.
 - **Live model calls, for every provider.** The build environment had no API keys. The OpenAI, xAI
   and OpenRouter hosts were also blocked from it. Every provider is tested against recorded or fake
   request and response shapes only.

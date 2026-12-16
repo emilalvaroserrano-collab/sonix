@@ -135,6 +135,31 @@ refusal. The desktop loop, every swarm loop task and Midscene's gate all pass th
 permissions, so one policy covers every agent. browser-use's per-task start approval sits outside
 the gate and always asks.
 
+## Plan engines and the MCP endpoint
+
+`claude-plan` and `chatgpt-plan` run whole tasks in the user's own Claude Code or Codex
+(`skydive/src/agents/plan.js`). For each plan run or swarm task, the service opens an MCP endpoint
+(`skydive/src/mcp.js`) at `/mcp/<id>`:
+- **How it works:** it speaks Streamable HTTP with JSON responses.
+- **Access:** it is authorised by a one-run secret, which the CLI gets in `SKYDIVE_MCP_TOKEN`.
+- **Tools:** screenshot, click, type, key, scroll and wait, plus navigate and go_back on browsers.
+- **The gate:** each call goes through `classify` with the run's permissions, approvals, and
+  action and result events, exactly like a loop step.
+- **Lifetime:** the endpoint answers 404 once its run has ended.
+- **How the CLIs are started:**
+  - **Claude Code:** `-p` with `--output-format stream-json --verbose`, the MCP config,
+    `--strict-mcp-config`, `--allowedTools mcp__skydive__*` and `--permission-mode dontAsk`.
+  - **Codex:** `exec --json --sandbox read-only --ephemeral`, with the MCP server given through
+    `-c` overrides.
+- **Output and Stop:** their text becomes `plan` events. Stop sends SIGINT, then SIGTERM after
+  3 s.
+
+`--browser-only` (the default on macOS) replaces the X11 executor with one headless Playwright
+browser. It turns perception off, leaves out the desktop and browser-use agents, and makes
+no-touch the default run mode. In no-touch mode the run's permissions map *ask* to *unattended*,
+which the gate refuses at once with "no one is watching (no-touch mode)". `--serve-console DIR`
+serves the built console from `127.0.0.1` and allows its origin.
+
 ## HTTP interface
 
 The service listens on `127.0.0.1:8787`. A request whose `Host` is not that address, or whose
@@ -153,6 +178,7 @@ stop or watch a run. `/health` reports `tokenOk` for the token it was sent.
 | `POST /steer` `{text}` | `202`. The note goes to the running agents before their next model call. `409` if no run is active, `400` if the text is empty. |
 | `POST /approve` `{approvalId, approved}` | `204`, or `404` if no approval with that id is waiting. A swarm task's approval id is `taskId/id`. |
 | `POST /stop` | `204`. The run ends with `stopped` before its next action. |
+| `POST /mcp/<id>` | A plan run's MCP endpoint (JSON-RPC), authorised by that run's own secret, not the console token. `404` once the run has ended. |
 | `GET /settings` | The current settings, the defaults, the fields locked by command-line flags (with the flag), the agent kinds this machine can run, the permission groups, the always-blocked rules, the settings file's path, and `fileError` if the file was skipped. |
 | `PUT /settings` `{settings}` | Merges the given fields over the current settings, validates and saves them, and answers like `GET /settings`. Answers `400 {error, field}` for a bad or locked value (nothing is saved), and `500` if the file can't be written. Applies from the next run. |
 
