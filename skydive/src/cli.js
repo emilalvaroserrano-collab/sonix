@@ -20,6 +20,7 @@ import { createPerceptionClient, createGrounding, GROUNDING_TOOLS } from './perc
 import { runFastPath } from './fastpath.js';
 import { createDesktopRealtime } from './realtime.js';
 import { loadConfig } from './config.js';
+import { createSettingsStore, settingsPath } from './settings.js';
 import { AGENT_KINDS, runSwarm } from './swarm.js';
 import { buildAgents, resolveAgentEngines } from './agents.js';
 
@@ -34,8 +35,8 @@ const { values: opt } = parseArgs({
     model: { type: 'string' },
     display: { type: 'string', default: process.env.SKYDIVE_DISPLAY ?? ':99' },
     port: { type: 'string', default: '8787' },
-    effort: { type: 'string', default: 'high' },
-    'max-steps': { type: 'string', default: '50' },
+    effort: { type: 'string' },
+    'max-steps': { type: 'string' },
     origin: { type: 'string', multiple: true },
     'no-fallbacks': { type: 'boolean', default: false },
     'perception-url': { type: 'string', default: process.env.SKYDIVE_PERCEPTION_URL ?? 'http://127.0.0.1:8788' },
@@ -71,20 +72,36 @@ if (opt.help) {
 }
 
 const env = process.env;
-let config;
+const exitWith = (message) => { console.error(`[skydive] ${message}`); process.exit(2); };
+
+// Settings layers: defaults < the --config file < the saved settings file < flags (which lock).
+let base;
+let cliConfig;
 try {
-  config = loadConfig({
-    config: opt.config,
+  const file = loadConfig({ config: opt.config });
+  base = {
+    engine: file.engine,
+    maxParallel: file.maxParallel,
+    agents: Object.fromEntries(Object.entries(file.agents).map(([k, v]) => [k, { engine: v.engine }])),
+  };
+  if (file.allowBrowserUse) base.agents.browser_use = { ...base.agents.browser_use, enabled: true };
+  cliConfig = loadConfig({
     engine: opt.engine ?? (opt.model ? `claude:${opt.model}` : undefined),
     agent: opt.agent ?? [],
     maxParallel: opt['max-parallel'],
-    allowBrowserUse: opt['allow-browser-use'],
   });
 } catch (err) {
   if (err.name !== 'ConfigError') throw err;
-  console.error(`[skydive] ${err.message}`);
-  process.exit(2);
+  exitWith(err.message);
 }
+const flags = {};
+if (opt.engine !== undefined || opt.model !== undefined) {
+  flags.engine = { value: cliConfig.engine, flag: opt.engine !== undefined ? `--engine ${opt.engine}` : `--model ${opt.model}` };
+}
+for (const [kind, { engine }] of Object.entries(cliConfig.agents)) flags[`agents.${kind}.engine`] = { value: engine, flag: `--agent ${kind}=${engine}` };
+if (opt['max-parallel'] !== undefined) flags.maxParallel = { value: cliConfig.maxParallel, flag: `--max-parallel ${opt['max-parallel']}` };
+if (opt['max-steps'] !== undefined) flags.maxSteps = { value: Number(opt['max-steps']), flag: `--max-steps ${opt['max-steps']}` };
+if (opt.effort !== undefined) flags.effort = { value: opt.effort, flag: `--effort ${opt.effort}` };
 
 const baseExecutor = opt.recording
   ? createRecordingExecutor({ screen: { width: 1280, height: 800 } })
@@ -115,30 +132,19 @@ const desktopRunOptions = (ctx) => ({
   ...(realtime ? { settle: realtime.settle, isStale: realtime.isStale } : {}),
 });
 
-// --- engines and agents ---
+// --- agent kinds this machine can run, the settings store, engines and the swarm ---
 
-let makeProvider;
-let resolveEngine;
-let swarm;
-const agentInfo = [];
-if (opt.scripted) {
-  const raw = JSON.parse(readFileSync(opt.scripted, 'utf8'));
-  const steps = (Array.isArray(raw) ? raw : raw.steps).map((s) => ({ calls: s.calls ?? [], text: s.text ?? '', done: Boolean(s.done) }));
-  makeProvider = () => createScriptedProvider(steps);
-} else {
-  const fallbacks = !opt['no-fallbacks'];
-  resolveEngine = (text) => parseEngine(text ?? config.engine, env);
-  makeProvider = ({ engine, onDelta, tools = desktopTools } = {}) =>
-    createProvider({ engine: engine ?? resolveEngine(), env, effort: opt.effort, tools, onDelta, fallbacks });
-
+const kinds = ['desktop'];
+let browserFactories = {};
+let runBrowserUse = null;
+let runMidscene = null;
+if (!opt.scripted) {
   const { loadPlaywright } = await import('./executors/playwright.js');
-  const kinds = ['desktop'];
   let hasPlaywright = false;
   try { loadPlaywright(); hasPlaywright = true; kinds.push('playwright'); } catch { /* reported in /health */ }
   const chromedriver = env.SKYDIVE_CHROMEDRIVER ?? fileURLToPath(new URL('../.cache/chromedriver/chromedriver', import.meta.url));
   if (existsSync(chromedriver)) kinds.push('selenium');
-  if (config.allowBrowserUse) kinds.push('browser_use');
-  let runMidscene = null;
+  kinds.push('browser_use'); // off unless the settings or --allow-browser-use turn it on
   if (hasPlaywright) {
     try {
       const midscene = await import('./agents/midscene.js');
@@ -150,27 +156,68 @@ if (opt.scripted) {
   const venvPython = fileURLToPath(new URL('../.cache/bu-venv/bin/python', import.meta.url));
   const browserUsePython = env.SKYDIVE_BROWSER_USE_PYTHON ?? (existsSync(venvPython) ? venvPython : 'python3');
   const headless = !opt.headed;
-  const browserFactories = {
+  browserFactories = {
     playwright: async () => (await import('./executors/playwright.js')).createPlaywrightExecutor({ headless }),
     selenium: async () => (await import('./executors/selenium.js')).createSeleniumExecutor({ headless, chromedriverPath: chromedriver }),
   };
-  const runBrowserUse = async (o) => (await import('./agents/browser-use.js')).runBrowserUseAgent({ ...o, python: browserUsePython, headless });
+  runBrowserUse = async (o) => (await import('./agents/browser-use.js')).runBrowserUseAgent({ ...o, python: browserUsePython, headless });
+  if (opt['allow-browser-use']) flags['agents.browser_use.enabled'] = { value: true, flag: '--allow-browser-use' };
+}
+
+let store;
+try {
+  store = createSettingsStore({ path: settingsPath(env), kinds, base, flags });
+} catch (err) {
+  if (err.name !== 'SettingsError') throw err;
+  exitWith(err.message);
+}
+if (store.fileError) console.warn(`[skydive] ${store.fileError}`);
+
+let makeProvider;
+let resolveEngine;
+let swarm;
+let agentsInfo = () => kinds.map((kind) => ({ kind, engine: null, enabled: store.get().agents[kind].enabled, gated: kind === 'browser_use' }));
+if (opt.scripted) {
+  const raw = JSON.parse(readFileSync(opt.scripted, 'utf8'));
+  const steps = (Array.isArray(raw) ? raw : raw.steps).map((s) => ({ calls: s.calls ?? [], text: s.text ?? '', done: Boolean(s.done) }));
+  makeProvider = () => createScriptedProvider(steps);
+} else {
+  const fallbacks = !opt['no-fallbacks'];
+  resolveEngine = (text) => parseEngine(text ?? store.get().engine, env);
+  makeProvider = ({ engine, onDelta, tools = desktopTools, effort } = {}) =>
+    createProvider({ engine: engine ?? resolveEngine(), env, effort: effort ?? store.get().effort, tools, onDelta, fallbacks });
   const available = () => availableProviders(env).filter((p) => p.available).map((p) => p.name);
 
-  const enginesFor = (main) => resolveAgentEngines({
-    main, kinds, agents: config.agents, parse: (t) => parseEngine(t, env), available: available(),
-  });
+  /** Engines for the enabled agent kinds of a settings snapshot. */
+  const enginesFor = (main, snap) => {
+    const enabled = kinds.filter((k) => snap.agents[k]?.enabled);
+    const agents = Object.fromEntries(enabled.filter((k) => snap.agents[k].engine).map((k) => [k, { engine: snap.agents[k].engine }]));
+    return { enabled, engines: resolveAgentEngines({ main, kinds: enabled, agents, parse: (t) => parseEngine(t, env), available: available() }) };
+  };
 
-  swarm = async ({ instruction, engine, emit, signal, requestApproval, steerReader, onDelta }) => {
-    const engines = enginesFor(engine);
+  swarm = async ({ instruction, engine, emit, signal, requestApproval, steerReader, onDelta, settings: snap = store.get() }) => {
+    const { enabled, engines } = enginesFor(engine, snap);
+    const withEffort = (o) => makeProvider({ ...o, effort: snap.effort });
+    const approvalTimeoutMs = snap.approvalTimeoutS * 1000;
     const agents = buildAgents({
-      kinds, engines, env, makeProvider, browserFactories, runBrowserUse, runMidscene,
-      allowBrowserUse: config.allowBrowserUse, requestApproval, onDelta, takeSteer: steerReader,
+      kinds: enabled, engines, env, makeProvider: withEffort, browserFactories, runBrowserUse, runMidscene,
+      allowBrowserUse: snap.agents.browser_use.enabled, requestApproval, onDelta, takeSteer: steerReader,
+      approvalTimeoutMs, permissions: snap.permissions,
       desktop: { executor, runOptions: desktopRunOptions, tools: desktopTools },
     });
     return runSwarm({
-      instruction, main: makeProvider({ engine, tools: [] }), agents, emit, signal, requestApproval,
-      maxParallel: config.maxParallel, maxSteps: Number(opt['max-steps']),
+      instruction, main: withEffort({ engine, tools: [] }), agents, emit, signal, requestApproval,
+      maxParallel: snap.maxParallel, maxSteps: snap.maxSteps, approvalTimeoutMs, permissions: snap.permissions,
+    });
+  };
+
+  agentsInfo = () => {
+    const snap = store.get();
+    let engines = {};
+    try { engines = enginesFor(resolveEngine(), snap).engines; } catch { /* no engine has credentials */ }
+    return kinds.map((kind) => {
+      const e = engines[kind];
+      return { kind, enabled: snap.agents[kind].enabled, engine: e ? `${e.provider}:${e.model}` : null, gated: kind === 'browser_use' };
     });
   };
 
@@ -183,17 +230,11 @@ if (opt.scripted) {
   }
   if (main) {
     let engines = {};
-    try { engines = enginesFor(main); } catch (err) { console.warn(`[skydive] ${err.message}`); }
-    for (const kind of kinds) {
-      const e = engines[kind];
-      agentInfo.push({ kind, engine: e ? `${e.provider}:${e.model}` : null, gated: kind === 'browser_use' });
-    }
+    try { engines = enginesFor(main, store.get()).engines; } catch (err) { console.warn(`[skydive] ${err.message}`); }
     const unique = new Map([[`${main.provider}:${main.model}`, main], ...Object.values(engines).map((e) => [`${e.provider}:${e.model}`, e])]);
     for (const e of unique.values()) {
       probeModels({ engine: e, env }).then((r) => { if (r.warning) console.warn(`[skydive] ${r.warning}`); });
     }
-  } else {
-    for (const kind of kinds) agentInfo.push({ kind, engine: null, gated: kind === 'browser_use' });
   }
 }
 
@@ -206,7 +247,7 @@ const service = createService({
   token,
   makeProvider,
   executor,
-  maxSteps: Number(opt['max-steps']),
+  settings: store,
   runOptions: desktopRunOptions,
   tryFastPath: (ctx) => runFastPath({ ...ctx, executor, perception }),
   ...(resolveEngine ? { resolveEngine } : {}),
@@ -222,8 +263,8 @@ const service = createService({
       provider: opt.scripted ? 'scripted' : engine?.split(':')[0] ?? null,
       engine,
       providers: opt.scripted ? [] : availableProviders(env),
-      agents: agentInfo,
-      maxParallel: config.maxParallel,
+      agents: agentsInfo(),
+      maxParallel: store.get().maxParallel,
       perception: perceptionInfo ? { url: perceptionInfo.url, detector: perceptionInfo.detector } : null,
     };
   },

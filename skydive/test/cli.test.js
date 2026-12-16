@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const SCRIPT = fileURLToPath(new URL('../demo/click-and-type.json', import.meta.url));
 
-async function startCli(args) {
-  const proc = spawn(process.execPath, [CLI, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+async function startCli(args, env = process.env) {
+  const proc = spawn(process.execPath, [CLI, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   for await (const chunk of proc.stdout) {
     out += chunk;
@@ -52,4 +55,41 @@ test('cli reports perception as off when the service is unreachable', async () =
     proc.kill('SIGTERM');
     await once(proc, 'exit');
   }
+});
+
+test('cli saves settings to SKYDIVE_SETTINGS and a flag locks its field', async () => {
+  const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'skydive-cli-')), 'settings.json');
+  const env = { ...process.env, SKYDIVE_SETTINGS: file, OPENAI_API_KEY: 'test-key', SKYDIVE_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1' };
+  const { proc, base, token } = await startCli(['--recording', '--no-perception', '--port', '0', '--max-parallel', '4'], env);
+  try {
+    const put = (settings) => fetch(`${base}/settings`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-skydive-token': token }, body: JSON.stringify({ settings }) });
+    const got = await (await fetch(`${base}/settings`, { headers: { 'x-skydive-token': token } })).json();
+    assert.equal(got.settings.maxParallel, 4);
+    assert.equal(got.locked.maxParallel, '--max-parallel 4');
+    assert.equal(got.path, file);
+    const locked = await put({ maxParallel: 5 });
+    assert.equal(locked.status, 400);
+    assert.match((await locked.json()).error, /--max-parallel 4/);
+    const ok = await put({ maxSteps: 20, permissions: { long_hold: 'block' } });
+    assert.equal(ok.status, 200);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(saved.maxSteps, 20);
+    assert.equal(saved.permissions.long_hold, 'block');
+    assert.equal(saved.maxParallel, undefined);
+    const health = await (await fetch(`${base}/health`)).json();
+    assert.equal(health.maxParallel, 4);
+    assert.ok(health.agents.some((a) => a.kind === 'desktop' && a.enabled === true));
+  } finally {
+    proc.kill('SIGTERM');
+    await once(proc, 'exit');
+  }
+});
+
+test('cli exits 2 with a clear message when a flag value is out of range', async () => {
+  const proc = spawn(process.execPath, [CLI, '--recording', '--no-perception', '--max-steps', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  proc.stderr.on('data', (d) => { err += d; });
+  const [code] = await once(proc, 'exit');
+  assert.equal(code, 2);
+  assert.match(err, /maxSteps/);
 });

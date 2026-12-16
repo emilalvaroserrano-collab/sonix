@@ -5,6 +5,10 @@ import net from 'node:net';
 import { createService } from '../src/server.js';
 import { createScriptedProvider } from '../src/providers/scripted.js';
 import { createRecordingExecutor } from '../src/executors/recording.js';
+import { createSettingsStore } from '../src/settings.js';
+import { mkdtempSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const screen = { width: 1280, height: 800 };
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -348,4 +352,76 @@ test('with an access token, the header or the token query parameter lets request
   assert.ok(got.some((e) => e.type === 'done'));
   const pre = await fetch(`${base}/run`, { method: 'OPTIONS', headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'POST' } });
   assert.match(pre.headers.get('access-control-allow-headers'), /x-skydive-token/);
+});
+
+const KINDS = ['desktop'];
+const newStore = () => createSettingsStore({ path: path.join(mkdtempSync(path.join(os.tmpdir(), 'skydive-srv-')), 'settings.json'), kinds: KINDS });
+const put = (url, body, headers = {}) =>
+  fetch(url, { method: 'PUT', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+test('GET and PUT /settings read and save through the store; bad input is 400 with the field', async () => {
+  const settings = newStore();
+  const base = await start([step([], '', true)], { settings });
+  const got = await (await fetch(`${base}/settings`)).json();
+  assert.equal(got.settings.maxSteps, 50);
+  assert.deepEqual(got.groups.map((g) => g.id), ['risky_command', 'secret', 'system_keys', 'long_hold']);
+  assert.ok(got.lockedRules.length >= 5);
+  const ok = await put(`${base}/settings`, { settings: { maxSteps: 20, permissions: { secret: 'block' } } });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).settings.maxSteps, 20);
+  assert.equal(settings.get().permissions.secret, 'block');
+  const bad = await put(`${base}/settings`, { settings: { maxSteps: 500 } });
+  assert.equal(bad.status, 400);
+  const body = await bad.json();
+  assert.equal(body.field, 'maxSteps');
+  assert.match(body.error, /1 to 200/);
+  assert.equal((await put(`${base}/settings`, { nope: 1 })).status, 400);
+  const pre = await fetch(`${base}/settings`, { method: 'OPTIONS', headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'PUT' } });
+  assert.match(pre.headers.get('access-control-allow-methods'), /PUT/);
+});
+
+test('without a settings store the routes are 404', async () => {
+  const base = await start([step([], '', true)]);
+  assert.equal((await fetch(`${base}/settings`)).status, 404);
+});
+
+test('a write failure is a 500 that names the file', async () => {
+  const settings = { get: () => newStore().get(), describe: () => ({}), save: () => { throw new Error('cannot write settings to /x/settings.json: EACCES'); } };
+  const base = await start([step([], '', true)], { settings });
+  const res = await put(`${base}/settings`, { settings: { maxSteps: 20 } });
+  assert.equal(res.status, 500);
+  assert.match((await res.json()).error, /cannot write settings to \/x\/settings\.json/);
+});
+
+test('a save during a run applies from the next run', async () => {
+  const settings = newStore();
+  const base = await start([step([call('a', 'type', { text: 'sudo ls' })]), step([], '', true)], { settings });
+  await post(`${base}/run`, { instruction: 'first' });
+  const req = (await collect(base, (e) => e.type === 'approval_request')).at(-1);
+  assert.equal((await put(`${base}/settings`, { settings: { permissions: { risky_command: 'block' } } })).status, 200);
+  await post(`${base}/approve`, { approvalId: req.id, approved: true });
+  const first = await collect(base, (e) => e.type === 'done');
+  assert.ok(first.some((e) => e.type === 'result' && e.id === 'a' && !e.isError), 'the running run kept its snapshot');
+  while ((await (await fetch(`${base}/health`)).json()).running) await new Promise((r) => setTimeout(r, 10));
+  await post(`${base}/run`, { instruction: 'second' });
+  const second = await collect(base, (e) => e.type === 'done');
+  assert.ok(!second.some((e) => e.type === 'approval_request'));
+  assert.ok(second.some((e) => e.type === 'result' && e.id === 'a' && e.isError && /blocked by your settings/.test(e.text)));
+});
+
+test('the run snapshot sets the step limit and the approval timeout', async () => {
+  const settings = newStore();
+  settings.save({ maxSteps: 1 });
+  const base = await start([step([call('a', 'mouse_move', { coordinate: [1, 1] })]), step([call('b', 'mouse_move', { coordinate: [2, 2] })]), step([], '', true)], { settings });
+  await post(`${base}/run`, { instruction: 'x' });
+  const events = await collect(base, (e) => e.type === 'budget' || e.type === 'done');
+  assert.equal(events.at(-1).type, 'budget');
+  assert.equal(events.at(-1).maxSteps, 1);
+});
+
+test('settings routes need the access token', async () => {
+  const base = await start([step([], '', true)], { settings: newStore(), token: 'tok-123456789' });
+  assert.equal((await fetch(`${base}/settings`)).status, 401);
+  assert.equal((await put(`${base}/settings`, { settings: { maxSteps: 20 } })).status, 401);
+  assert.equal((await fetch(`${base}/settings`, { headers: { 'x-skydive-token': 'tok-123456789' } })).status, 200);
 });

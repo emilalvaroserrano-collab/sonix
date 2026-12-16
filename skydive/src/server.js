@@ -68,6 +68,7 @@ function readJson(req) {
  *   executor: import('./types.js').Executor,
  *   allowedOrigins?: string[],
  *   token?: string,
+ *   settings?: {get: () => object, save: (input: object) => object, describe: () => object},
  *   approvalTimeoutMs?: number,
  *   maxSteps?: number,
  *   runOptions?: (ctx: {emit: (e: object) => void, signal: AbortSignal}) => object,
@@ -82,6 +83,7 @@ export function createService({
   executor,
   allowedOrigins = DEFAULT_ORIGINS,
   token,
+  settings,
   approvalTimeoutMs,
   maxSteps,
   runOptions = () => ({}),
@@ -176,6 +178,13 @@ export function createService({
       pendingDeltas.set(agent ?? '', (pendingDeltas.get(agent ?? '') ?? '') + text);
       flushTimer ??= setTimeout(flush, DELTA_FLUSH_MS);
     };
+    // One snapshot per run: a save while it runs applies from the next run.
+    const snap = settings?.get();
+    const limits = {
+      ...(snap ? { maxSteps: snap.maxSteps, approvalTimeoutMs: snap.approvalTimeoutS * 1000, permissions: snap.permissions } : {}),
+    };
+    if (!snap && approvalTimeoutMs) limits.approvalTimeoutMs = approvalTimeoutMs;
+    if (!snap && maxSteps) limits.maxSteps = maxSteps;
     const ctx = { instruction, emit, signal: controller.signal, requestApproval };
 
     let decide;
@@ -185,6 +194,7 @@ export function createService({
         decide('swarm');
         await runSwarm({
           ...ctx, engine, onDelta, takeSteer: steer.reader(), steerReader: () => steer.reader(),
+          ...(snap ? { settings: snap } : {}),
         });
         return;
       }
@@ -199,13 +209,12 @@ export function createService({
       decide('agent');
       await runAgent({
         instruction,
-        provider: makeProvider({ ...(engine ? { engine } : {}), onDelta: onDelta() }),
+        provider: makeProvider({ ...(engine ? { engine } : {}), ...(snap ? { effort: snap.effort } : {}), onDelta: onDelta() }),
         executor,
         emit,
         signal: controller.signal,
         requestApproval,
-        ...(approvalTimeoutMs ? { approvalTimeoutMs } : {}),
-        ...(maxSteps ? { maxSteps } : {}),
+        ...limits,
         takeSteer: steer.reader(),
         ...runOptions({ emit, signal: controller.signal }),
       });
@@ -254,7 +263,7 @@ export function createService({
     const route = `${req.method} ${url.pathname}`;
 
     if (req.method === 'OPTIONS') {
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'content-type, x-skydive-token');
       res.setHeader('Access-Control-Max-Age', '600');
       return send(res, 204);
@@ -322,6 +331,18 @@ export function createService({
       if (!active) throw new HttpError(409, 'no run is active');
       active.steer.push(text);
       return send(res, 202, { queued: true });
+    }
+    if (settings && route === 'GET /settings') return send(res, 200, settings.describe());
+    if (settings && route === 'PUT /settings') {
+      const body = await readJson(req);
+      if (!body || typeof body.settings !== 'object' || body.settings === null) throw new HttpError(400, 'send {"settings": {...}}');
+      try {
+        settings.save(body.settings);
+      } catch (err) {
+        if (err.name === 'SettingsError') return send(res, 400, { error: err.message, field: err.field });
+        return send(res, 500, { error: err.message });
+      }
+      return send(res, 200, settings.describe());
     }
     if (route === 'POST /stop') {
       await readJson(req);
