@@ -4,6 +4,7 @@
  * Everything the service sends (model text, OCR labels, typed text) is untrusted and is only ever
  * written with textContent, never as HTML.
  */
+import { NO_TOKEN, readToken } from './service.js';
 import { speak } from './tts.js';
 
 const STAGE_DWELL_MS = 180; // each lit stage stays visible at least this long, so fast loops stay readable
@@ -17,22 +18,6 @@ const AGENT_LABELS = { desktop: 'Desktop', playwright: 'Playwright', selenium: '
 const approvalKey = (ev) => (ev.taskId ? `${ev.taskId}/${ev.id}` : ev.id);
 
 const $ = (id) => document.getElementById(id);
-
-const TOKEN_KEY = 'skydive-token';
-const NO_TOKEN = 'This page has no valid access token. Open the console link the Skydive service printed when it started (it ends in #token=…).';
-
-/**
- * The access token from the link the service printed (#token=…), kept for this tab only. The
- * fragment is removed from the address bar so it isn't shared by copying the URL.
- */
-function readToken() {
-    const fromHash = new URLSearchParams(location.hash.slice(1)).get('token');
-    if (fromHash) {
-        sessionStorage.setItem(TOKEN_KEY, fromHash);
-        history.replaceState(null, '', location.pathname + location.search);
-    }
-    return window.SKYDIVE_TOKEN ?? sessionStorage.getItem(TOKEN_KEY) ?? '';
-}
 
 export function initConsole({ baseUrl = window.SKYDIVE_URL ?? 'http://127.0.0.1:8787' } = {}) {
     const base = String(baseUrl).replace(/\/+$/, '');

@@ -38,7 +38,13 @@ export default defineConfig({
     open: true
   },
   build: {
-    target: 'esnext'
+    target: 'esnext',
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, 'index.html'),
+        settings: path.resolve(__dirname, 'settings.html')
+      }
+    }
   },
   optimizeDeps: {
     exclude: ['onnxruntime-web']

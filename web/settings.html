@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Settings · Sonix Skydive</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M6 30C6 16 18 6 32 6s26 10 26 24' fill='%23F2B705' stroke='%23182532' stroke-width='4'/%3E%3Cpath d='M8 30l22 26M56 30L34 56M32 6v50' stroke='%23182532' stroke-width='3'/%3E%3C/svg%3E">
+        <link rel="stylesheet" href="/style.css">
+    </head>
+    <body class="settings-page">
+        <header class="masthead">
+            <h1>Settings</h1>
+            <p class="tagline">Choose the engines, the agents, and what they may do without asking you. What you save applies from the next run.</p>
+            <nav class="masthead-nav" aria-label="Pages"><a href="/">Back to the console</a></nav>
+            <p id="status" class="status" role="status" aria-live="polite">Loading the service's settings…</p>
+        </header>
+
+        <main class="settings">
+            <p id="fileNote" class="file-note" hidden></p>
+            <form id="settingsForm" novalidate>
+                <section class="settings-section" aria-labelledby="enginesTitle">
+                    <h2 id="enginesTitle">Engines</h2>
+                    <p class="section-note">The main engine drives single runs and plans swarm runs. A provider needs its API key in the service's environment; keys are never entered here.</p>
+                    <div class="field">
+                        <label for="engine">Main engine</label>
+                        <div class="engine-pick">
+                            <select id="engine" data-field="engine"></select>
+                            <input id="engineModel" type="text" spellcheck="false" aria-label="Main engine model" placeholder="Provider's default model">
+                        </div>
+                        <p class="locked-note" data-locked-for="engine" hidden></p>
+                        <p class="field-error" data-error-for="engine" role="alert"></p>
+                    </div>
+                </section>
+
+                <section class="settings-section" aria-labelledby="agentsTitle">
+                    <h2 id="agentsTitle">Agents</h2>
+                    <p class="section-note">The agents a swarm run may use. A single run always uses the desktop agent.</p>
+                    <div id="agents" class="agents"></div>
+                    <p class="field-error" data-error-for="agents" role="alert"></p>
+                    <div class="field field-inline">
+                        <label for="maxParallel">Agents running at once</label>
+                        <input id="maxParallel" type="number" min="1" max="8" step="1" inputmode="numeric">
+                        <p class="locked-note" data-locked-for="maxParallel" hidden></p>
+                        <p class="field-error" data-error-for="maxParallel" role="alert"></p>
+                    </div>
+                </section>
+
+                <section class="settings-section" aria-labelledby="limitsTitle">
+                    <h2 id="limitsTitle">Limits</h2>
+                    <div class="limits">
+                        <div class="field">
+                            <label for="maxSteps">Steps per run</label>
+                            <input id="maxSteps" type="number" min="1" max="200" step="1" inputmode="numeric">
+                            <p class="hint">1 to 200. A run stops when it reaches this.</p>
+                            <p class="locked-note" data-locked-for="maxSteps" hidden></p>
+                            <p class="field-error" data-error-for="maxSteps" role="alert"></p>
+                        </div>
+                        <div class="field">
+                            <label for="effort">Effort</label>
+                            <select id="effort"></select>
+                            <p class="hint">More effort plans more carefully and costs more.</p>
+                            <p class="locked-note" data-locked-for="effort" hidden></p>
+                            <p class="field-error" data-error-for="effort" role="alert"></p>
+                        </div>
+                        <div class="field">
+                            <label for="approvalTimeoutS">Approval wait, in seconds</label>
+                            <input id="approvalTimeoutS" type="number" min="10" max="600" step="1" inputmode="numeric">
+                            <p class="hint">10 to 600. An approval nobody answers counts as denied.</p>
+                            <p class="field-error" data-error-for="approvalTimeoutS" role="alert"></p>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="settings-section" aria-labelledby="permissionsTitle">
+                    <h2 id="permissionsTitle">Permissions</h2>
+                    <p class="section-note">What happens when an agent tries one of these. Ask shows you the action and waits for Allow or Deny.</p>
+                    <div id="permissions" class="perms"></div>
+                    <h3 class="locked-title">Always blocked</h3>
+                    <p class="section-note">These keep the safety gate meaningful, so they can't be changed.</p>
+                    <ul id="lockedRules" class="locked-rules"></ul>
+                </section>
+
+                <div class="savebar">
+                    <button type="button" id="saveBtn" class="save" disabled>Save</button>
+                    <button type="button" id="resetBtn" disabled>Reset to defaults</button>
+                    <p id="saveStatus" class="save-status" role="status" aria-live="polite"></p>
+                </div>
+            </form>
+        </main>
+
+        <script type="module" src="/settings.js"></script>
+    </body>
+</html>
